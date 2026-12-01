@@ -13,6 +13,9 @@ import type { Env } from '../types';
  *   { title, group: 'kids' }                        — everyone in the pool in this group (live)
  * Someone named in a fixed section stays there; live sections fill A to Z.
  * `hide: [names]` keeps people off the page whatever (e.g. not available).
+ *
+ * On a shoot (not a casting) each photo stands alone: the "people" are filenames,
+ * and a live section holds exactly the photos the followed person picked.
  */
 export interface CuratedSection { title: string; people?: string[]; from?: string; group?: TalentGroup }
 export interface CuratedLink {
@@ -20,6 +23,8 @@ export interface CuratedLink {
   project_id: string;
   title: string | null;
   sections: CuratedSection[];
+  /** A shoot: each photo is its own entry, keyed by filename (see keyOf). */
+  perPhoto: boolean;
   /** People kept off the page (grouping keys). */
   hide: Set<string>;
   /** Where each person on the page goes (by grouping key), filled by resolve(). */
@@ -32,10 +37,11 @@ export const CURATED_TOKEN = /^(?:[A-Za-z0-9]{24,64}|[a-z0-9]+(?:-[a-z0-9]+)*)$/
 /** Stands in for a reviewer in sections that hold everyone in a group, picked or not. */
 const EVERYONE = '*';
 
-/** Who a photo is of, in the form the link's names are compared in. */
-const keyOf = (talentName: string | null, filename: string) => talentGroupName(talentName, filename);
+/** Who a photo is of (or, on a shoot, which photo it is), in the form the link's names are compared in. */
+const keyOf = (link: { perPhoto: boolean }, talentName: string | null, filename: string) =>
+  link.perPhoto ? filename.trim().toLowerCase() || null : talentGroupName(talentName, filename);
 
-type Row = { id: string; project_id: string; title: string | null; layout: string };
+type Row = { id: string; project_id: string; title: string | null; layout: string; kind: string | null };
 
 function parse(row: Row): CuratedLink | null {
   try {
@@ -51,7 +57,7 @@ function parse(row: Row): CuratedLink | null {
         group: s.group === 'men' || s.group === 'women' || s.group === 'kids' ? s.group : undefined,
       }));
     const hide = new Set((Array.isArray(l.hide) ? l.hide : []).filter((p): p is string => typeof p === 'string').map((p) => p.trim().toLowerCase()));
-    return { id: row.id, project_id: row.project_id, title: row.title, sections, hide, place: new Map() };
+    return { id: row.id, project_id: row.project_id, title: row.title, perPhoto: row.kind !== 'casting', sections, hide, place: new Map() };
   } catch {
     return null;
   }
@@ -78,7 +84,7 @@ async function resolve(env: Env, link: CuratedLink): Promise<CuratedLink> {
     // Each person: picked on any of their photos? Their group: one set on them, else what a board's name says.
     const people = new Map<string, { picked: boolean; set: TalentGroup | null; board: TalentGroup | null }>();
     for (const r of res.results) {
-      const k = talentGroupName(r.talent_name, r.original_filename);
+      const k = keyOf(link, r.talent_name, r.original_filename);
       if (!k) continue;
       const p = people.get(k) ?? { picked: false, set: null, board: null };
       if (r.picked) p.picked = true;
@@ -88,7 +94,7 @@ async function resolve(env: Env, link: CuratedLink): Promise<CuratedLink> {
     }
     const picked = [...people].filter(([k, p]) => p.picked && !place.has(k) && !link.hide.has(k)).sort(([a], [b]) => a.localeCompare(b));
     for (const [k, p] of picked) {
-      const group = p.set ?? p.board;
+      const group = link.perPhoto ? null : p.set ?? p.board;
       let section = link.sections.findIndex((s) => s.from === rid && s.group && s.group === group);
       if (section < 0) section = link.sections.findIndex((s) => s.from === rid && !s.group);
       // No group known and no catch-all section: rather than drop a pick, use the first section following them.
@@ -105,8 +111,8 @@ async function resolve(env: Env, link: CuratedLink): Promise<CuratedLink> {
 export async function curatedLinksById(env: Env, projectId: string, ids: string[]): Promise<CuratedLink[]> {
   if (!ids.length) return [];
   const res = await env.DB.prepare(
-    `SELECT id, project_id, title, layout FROM curated_links
-      WHERE project_id = ? AND id IN (${ids.map(() => '?').join(',')})`,
+    `SELECT c.id, c.project_id, c.title, c.layout, p.kind FROM curated_links c JOIN projects p ON p.id = c.project_id
+      WHERE c.project_id = ? AND c.id IN (${ids.map(() => '?').join(',')})`,
   )
     .bind(projectId, ...ids)
     .all<Row>();
@@ -119,11 +125,11 @@ export async function curatedLinksById(env: Env, projectId: string, ids: string[
  * reviewer has picked (every pick finds a section — see resolve()).
  */
 export async function curatedAllows(env: Env, link: CuratedLink, talentName: string | null, filename: string): Promise<boolean> {
-  const k = keyOf(talentName, filename);
+  const k = keyOf(link, talentName, filename);
   if (!k || link.hide.has(k)) return false;
   if (link.sections.some((s) => (s.people ?? []).some((p) => p.trim().toLowerCase() === k))) return true;
   const everyone = new Set(link.sections.filter((s) => s.from === EVERYONE).map((s) => s.group));
-  if (everyone.size && talentName?.trim()) {
+  if (everyone.size && !link.perPhoto && talentName?.trim()) {
     const rows = await env.DB.prepare(
       `SELECT i.talent_group, a.name AS album FROM images i JOIN albums a ON a.id = i.album_id
         WHERE i.project_id = ? AND lower(trim(i.talent_name)) = ?`,
@@ -140,10 +146,10 @@ export async function curatedAllows(env: Env, link: CuratedLink, talentName: str
     )
       .bind(rid, link.project_id)
       .all<{ talent_name: string | null; original_filename: string }>();
-    if (!res.results.some((r) => keyOf(r.talent_name, r.original_filename) === k)) continue;
+    if (!res.results.some((r) => keyOf(link, r.talent_name, r.original_filename) === k)) continue;
     // Live sections for only some groups (e.g. a kids-only link): place the page properly to be sure.
     const live = link.sections.filter((s) => s.from === rid);
-    const covered = live.some((s) => !s.group) || ['men', 'women', 'kids'].every((g) => live.some((s) => s.group === g));
+    const covered = link.perPhoto || live.some((s) => !s.group) || ['men', 'women', 'kids'].every((g) => live.some((s) => s.group === g));
     if (covered) return true;
     return (await resolve(env, link)).place.has(k);
   }
@@ -153,7 +159,7 @@ export async function curatedAllows(env: Env, link: CuratedLink, talentName: str
 export async function curatedByToken(env: Env, token: string) {
   if (!CURATED_TOKEN.test(token)) return null;
   const row = await env.DB.prepare(
-    `SELECT c.id, c.project_id, c.title, c.layout,
+    `SELECT c.id, c.project_id, c.title, c.layout, p.kind,
             p.name AS p_name, p.status AS p_status, p.password_hash, p.password_salt
        FROM curated_links c JOIN projects p ON p.id = c.project_id
       WHERE c.token = ?1 OR c.slug = ?1`,
@@ -171,7 +177,7 @@ export async function curatedByToken(env: Env, token: string) {
 
 
 export function inCurated(link: CuratedLink, talentName: string | null, filename: string): boolean {
-  const k = keyOf(talentName, filename);
+  const k = keyOf(link, talentName, filename);
   return !!k && link.place.has(k);
 }
 
@@ -182,7 +188,7 @@ export function curatedSections(
 ): Array<{ title: string; ids: string[] }> {
   const out = link.sections.map((s) => ({ title: s.title, rows: [] as Array<{ id: string; order: number }> }));
   for (const i of images) {
-    const p = link.place.get(keyOf(i.talent_name, i.original_filename) ?? '');
+    const p = link.place.get(keyOf(link, i.talent_name, i.original_filename) ?? '');
     if (p) out[p.section]!.rows.push({ id: i.id, order: p.order });
   }
   // Stable sort keeps each person's photos in their usual order.
