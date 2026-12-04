@@ -49,7 +49,7 @@ interface GalleryData {
   /** View-only links: where the page opens — one person's selects, or (null) everyone's. */
   view?: { person: string | null };
   /** Casting videos of the people this page shows (src/poster are /i/ keys). */
-  videos?: Array<{ id: string; name: string; src: string; poster: string | null; w: number; h: number; duration: number | null }>;
+  videos?: Array<{ id: string; name: string; src: string; poster: string | null; w: number; h: number; duration: number | null; kind?: 'video' | 'photo'; caption?: string | null }>;
   /** Curated links (/c/): titled sections of chosen people, each with its photos' ids. */
   curated?: { title: string | null; sections: Array<{ title: string; ids: string[] }> };
 }
@@ -1647,26 +1647,41 @@ export default function Gallery({
               {(() => {
                 // Casting videos of the people above, set apart below a line.
                 const shown = new Set(list.map((x) => personKey(x)));
-                const vids = (data.videos ?? []).filter((v) => shown.has(`name:${v.name.trim().toLowerCase()}`));
-                if (!vids.length) return null;
+                const inView = (data.videos ?? []).filter((v) => shown.has(`name:${v.name.trim().toLowerCase()}`));
+                if (!inView.length) return null;
+                // Each person's clips and stills side by side, people in order of their first item.
+                const first = new Map<string, number>();
+                inView.forEach((v, i) => { const k = v.name.trim().toLowerCase(); if (!first.has(k)) first.set(k, i); });
+                const vids = inView.map((v, i) => ({ v, i })).sort((a, b) =>
+                  first.get(a.v.name.trim().toLowerCase())! - first.get(b.v.name.trim().toLowerCase())! || a.i - b.i).map((x) => x.v);
+                const clips = vids.filter((v) => v.kind !== 'photo').length;
+                const stills = vids.length - clips;
                 return (
                   <div className="video-section">
                     <header className="section-head">
                       <h3>Videos</h3>
-                      <span className="meta">{vids.length} {vids.length === 1 ? 'video' : 'videos'}</span>
+                      <span className="meta">
+                        {[clips && `${clips} ${clips === 1 ? 'video' : 'videos'}`, stills && `${stills} ${stills === 1 ? 'photo' : 'photos'}`].filter(Boolean).join(' · ')}
+                      </span>
                     </header>
                     <div className="video-row">
                       {vids.map((v) => (
                         <figure key={v.id} className="video-tile">
-                          <video
-                            controls
-                            playsInline
-                            preload="metadata"
-                            poster={v.poster ? `/i/${v.poster}` : undefined}
-                            src={`/i/${v.src}`}
-                            style={{ aspectRatio: `${v.w} / ${v.h}` }}
-                          />
-                          <figcaption className="tile-caption-title">{v.name}</figcaption>
+                          {v.kind === 'photo' ? (
+                            <img src={`/i/${v.src}`} alt={v.caption ? `${v.name}: ${v.caption}` : v.name} loading="lazy" style={{ aspectRatio: `${v.w} / ${v.h}` }} />
+                          ) : (
+                            <video
+                              controls
+                              playsInline
+                              preload="metadata"
+                              poster={v.poster ? `/i/${v.poster}` : undefined}
+                              src={`/i/${v.src}`}
+                              style={{ aspectRatio: `${v.w} / ${v.h}` }}
+                            />
+                          )}
+                          <figcaption className="tile-caption-title">
+                            {v.name}{v.caption && <span className="video-caption"> · {v.caption}</span>}
+                          </figcaption>
                         </figure>
                       ))}
                     </div>
