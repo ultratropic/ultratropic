@@ -12,6 +12,7 @@ import { landing, pricing, terms, privacy, refunds } from './site/pages';
 import { readOwner, readReviewerFor, canSeeAlbum, hasAnyReviewerCookie } from './lib/auth';
 import { ownerGate } from './lib/owner';
 import type { Env, Vars } from './types';
+import bulkRoutes from './routes/bulk';
 
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 
@@ -233,6 +234,7 @@ app.route('/api/p', reviewerRoutes(byProjectSlug));
 app.route('/api/a', reviewerRoutes(byAlbumToken));
 app.route('/api/c', reviewerRoutes(byCuratedToken));
 app.route('/api/v', viewRoutes);
+app.route('/api/bulk', bulkRoutes);
 
 app.all('/api/*', (c) => c.json({ error: 'not found' }, 404));
 

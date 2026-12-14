@@ -25,6 +25,8 @@ export interface Env {
    * always sign in.
    */
   SIGNUP_ALLOWLIST?: string;
+  /** Internal only: bearer token for /api/bulk (bulk imports from the studio's machine). Unset = off. */
+  BULK_TOKEN?: string;
 }
 
 /** A signed-in person running projects: who they are, and which workspace they're in. */
