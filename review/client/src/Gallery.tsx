@@ -1230,7 +1230,7 @@ export default function Gallery({
             <button className="side-sub side-toggle" aria-expanded={peopleShown}
               onClick={() => setPeopleOpen(!peopleShown)}>
               <span>People · {listedPeople.length}</span>
-              <span aria-hidden="true">{peopleShown ? '▾' : '▸'}</span>
+              <span className={`chev${peopleShown ? ' open' : ''}`} aria-hidden="true" />
             </button>
           ))}
           {peopleShown && listedPeople.map((r) => (
@@ -1360,7 +1360,7 @@ export default function Gallery({
               <div key={g.label} className="album-group">
                 <button className="side-link side-toggle album-group-head" aria-expanded={open}
                   onClick={() => setGroupOpen((o) => ({ ...o, [g.label]: !open }))}>
-                  <span className="side-name"><span className="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>{g.label}</span>
+                  <span className="side-name"><span className={`chev${open ? ' open' : ''}`} aria-hidden="true" />{g.label}</span>
                   <span className="meta">{totalLabel(total)}</span>
                 </button>
                 {open && g.albums.map((i) => albumLink(i, albumGroups.short[i]!))}
