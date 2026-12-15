@@ -35,6 +35,8 @@ interface GalleryData {
   project: {
     id: string; name: string; slug: string | null; previewEdge: number;
     hasPassword?: boolean; coverImageId?: string | null;
+    /** Owner only: moved off the project list into Archive. */
+    archived?: boolean;
     /** Whether reviewers get download buttons. The owner always does. */
     allowDownloads: boolean;
     /** A casting shows people: names under photos, portfolio links, a brief. */
@@ -1176,6 +1178,7 @@ export default function Gallery({
         <h2 className="side-title">{data.project.name}</h2>
         {albumTitle && <p className="meta" style={{ margin: '0 0 4px' }}>{albumTitle}</p>}
         {viewOnly && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
+        {admin && data.project.archived && <p className="meta" style={{ margin: '0 0 4px' }}>Archived</p>}
         {!admin && (viewOnly ? <div style={{ height: 16 }} /> : <div className="side-who">{whoLine}</div>)}
         {admin ? (
           <p className="meta" style={{ marginBottom: 20 }}>
@@ -1471,6 +1474,22 @@ export default function Gallery({
               />
               <span>Casting project</span>
             </label>
+
+            <button
+              className="ghost"
+              style={{ width: '100%', marginBottom: 10 }}
+              title={data.project.archived ? 'Back on the project list' : 'Off the project list, into Archive. Its links keep working.'}
+              onClick={async () => {
+                const archived = !data.project.archived;
+                await api(`/api/admin/projects/${data.project.id}/settings`, {
+                  method: 'POST', body: JSON.stringify({ archived }),
+                });
+                if (archived) onBack?.();
+                else setData((d) => d && { ...d, project: { ...d.project, archived } });
+              }}
+            >
+              {data.project.archived ? 'Move back to Projects' : 'Archive project'}
+            </button>
 
             <button
               className="ghost danger"

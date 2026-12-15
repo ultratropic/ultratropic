@@ -23,7 +23,7 @@ interface Options {
  */
 export async function buildGallery(env: Env, o: Options) {
   const project = await env.DB.prepare(
-    `SELECT id, name, slug, preview_edge, cover_image_id, allow_downloads, kind, description,
+    `SELECT id, name, slug, preview_edge, cover_image_id, allow_downloads, kind, description, archived_at,
             password_hash IS NOT NULL AS has_password
        FROM projects WHERE id = ?`,
   )
@@ -31,7 +31,7 @@ export async function buildGallery(env: Env, o: Options) {
     .first<{
       id: string; name: string; slug: string; preview_edge: number;
       cover_image_id: string | null; allow_downloads: number; has_password: number;
-      kind: string; description: string | null;
+      kind: string; description: string | null; archived_at: number | null;
     }>();
   if (!project) return null;
 
@@ -141,7 +141,7 @@ export async function buildGallery(env: Env, o: Options) {
       kind: project.kind === 'casting' ? 'casting' : 'shoot',
       // The description doubles as a casting brief; shoots don't show it.
       brief: project.kind === 'casting' ? project.description : null,
-      ...(o.admin ? { hasPassword: project.has_password === 1, coverImageId: project.cover_image_id } : {}),
+      ...(o.admin ? { hasPassword: project.has_password === 1, coverImageId: project.cover_image_id, archived: project.archived_at != null } : {}),
     },
     reviewerId: o.reviewerId,
     ...(curated ? { curated: { title: curated.title, sections: curatedSections(curated, images) } } : {}),

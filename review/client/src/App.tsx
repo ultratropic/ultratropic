@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, type Project } from './api';
 import Gallery from './Gallery';
 import Logo from './Logo';
@@ -145,11 +145,21 @@ function savedLayout(): Layout {
 }
 
 const projectFromPath = () => location.pathname.match(/^\/projects\/([A-Za-z0-9]+)/)?.[1] ?? null;
+/** The project list (/) or the Archive (/?archive). */
+const archiveFromUrl = () => new URLSearchParams(location.search).has('archive');
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [viewing, setViewingState] = useState<string | null>(projectFromPath);
+  const [archive, setArchiveState] = useState(archiveFromUrl);
+  const archiveRef = useRef(archive);
+  archiveRef.current = archive;
+  const listPath = (a: boolean) => (a ? '/?archive' : '/');
+  const showArchive = (a: boolean) => {
+    if (location.pathname + location.search !== listPath(a)) history.pushState(null, '', listPath(a));
+    setArchiveState(a);
+  };
   const [layout, setLayout] = useState<Layout>(savedLayout);
   const chooseLayout = (l: Layout) => {
     setLayout(l);
@@ -157,13 +167,14 @@ export default function App() {
   };
 
   const setViewing = useCallback((id: string | null) => {
-    const path = id ? `/projects/${id}` : '/';
-    if (location.pathname !== path) history.pushState(null, '', path);
+    // Back from a project returns to the list it was opened from.
+    const path = id ? `/projects/${id}` : listPath(archiveRef.current);
+    if (location.pathname + location.search !== path) history.pushState(null, '', path);
     setViewingState(id);
   }, []);
 
   useEffect(() => {
-    const onPop = () => setViewingState(projectFromPath());
+    const onPop = () => { setViewingState(projectFromPath()); setArchiveState(archiveFromUrl()); };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
@@ -198,6 +209,28 @@ export default function App() {
     e.preventDefault();
     setViewing(id);
   };
+  /** Moves a project into Archive, or back. Optimistic; a failure puts it back. */
+  const setArchived = async (p: Project, archived: boolean) => {
+    const was = p.archived_at;
+    setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: archived ? Date.now() : null } : x)));
+    try {
+      await api(`/api/admin/projects/${p.id}/settings`, { method: 'POST', body: JSON.stringify({ archived }) });
+    } catch {
+      setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: was } : x)));
+    }
+  };
+  const archivedCount = projects.filter((p) => p.archived_at).length;
+  const shown = projects.filter((p) => (archive ? !!p.archived_at : !p.archived_at));
+  const archiveButton = (p: Project, className: string) => (
+    <button
+      className={`text-btn ${className}`}
+      title={archive ? 'Move back to Projects' : 'Move to Archive. Its links keep working.'}
+      onClick={() => void setArchived(p, !archive)}
+    >
+      {archive ? 'Restore' : 'Archive'}
+    </button>
+  );
+
   const meta = (p: Project) => (
     <>
       {p.album_count} {p.album_count === 1 ? 'album' : 'albums'} · {p.image_count} images
@@ -210,9 +243,22 @@ export default function App() {
       <div className="dash-head">
         <div>
           <Logo width={150} style={{ marginBottom: 14 }} />
-          <p className="sub" style={{ margin: 0 }}>{brand.mode === 'public' ? 'Projects' : 'Review · Projects'}</p>
+          <p className="sub dash-tabs" style={{ margin: 0 }}>
+            {brand.mode === 'public' ? null : <span>Review · </span>}
+            <button className={`text-btn${archive ? '' : ' on'}`} aria-pressed={!archive} onClick={() => showArchive(false)}>
+              Projects
+            </button>
+            {(archivedCount > 0 || archive) && (
+              <>
+                <span> · </span>
+                <button className={`text-btn${archive ? ' on' : ''}`} aria-pressed={archive} onClick={() => showArchive(true)}>
+                  Archive{archivedCount > 0 ? ` (${archivedCount})` : ''}
+                </button>
+              </>
+            )}
+          </p>
         </div>
-        {projects.length > 0 && (
+        {shown.length > 0 && (
           <div className="view-toggle" role="group" aria-label="Layout">
             <button className={layout === 'list' ? 'on' : ''} aria-pressed={layout === 'list'}
               aria-label="List view" title="List view" onClick={() => chooseLayout('list')}>
@@ -235,34 +281,48 @@ export default function App() {
         )}
       </div>
 
-      {layout === 'list' && projects.map((p) => (
-        <a className="row row-link" key={p.id} href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
-          <span className="row-thumb">
-            {p.cover_thumb && <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />}
-          </span>
-          <span className="row-name">{p.name}</span>
-          <span className="meta">{meta(p)}</span>
-        </a>
-      ))}
-
-      {layout === 'grid' && (
-        <div className="cards">
-          {projects.map((p) => (
-            <a className="card" key={p.id} href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
-              <span className="card-cover">
-                {p.cover_thumb
-                  ? <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />
-                  : <span className="meta">No photos yet</span>}
-              </span>
-              <span className="card-name">{p.name}</span>
-              <span className="meta">{meta(p)}</span>
-            </a>
+      {layout === 'list' && shown.length > 0 && (
+        <div className="rows">
+          {shown.map((p) => (
+            <div className="row row-item" key={p.id}>
+              <a className="row-link" href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
+                <span className="row-thumb">
+                  {p.cover_thumb && <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />}
+                </span>
+                <span className="row-name">{p.name}</span>
+                <span className="meta">{meta(p)}</span>
+              </a>
+              {archiveButton(p, 'row-action')}
+            </div>
           ))}
         </div>
       )}
 
-      {projects.length === 0 && <p className="sub" style={{ marginTop: 24 }}>Nothing yet.</p>}
-      <NewProject onCreated={(p) => setViewing(p.id)} />
+      {layout === 'grid' && (
+        <div className="cards">
+          {shown.map((p) => (
+            <div className="card-wrap" key={p.id}>
+              <a className="card" href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
+                <span className="card-cover">
+                  {p.cover_thumb
+                    ? <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />
+                    : <span className="meta">No photos yet</span>}
+                </span>
+                <span className="card-name">{p.name}</span>
+                <span className="meta">{meta(p)}</span>
+              </a>
+              {archiveButton(p, 'card-action')}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {shown.length === 0 && (
+        <p className="sub" style={{ marginTop: 24 }}>
+          {archive ? 'Nothing archived.' : archivedCount > 0 ? 'No active projects. Older ones are in Archive.' : 'Nothing yet.'}
+        </p>
+      )}
+      {!archive && <NewProject onCreated={(p) => { archiveRef.current = false; setViewing(p.id); }} />}
     </div>
   );
 }

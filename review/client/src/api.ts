@@ -33,4 +33,6 @@ export interface Project {
   selected_count: number;
   /** Thumbnail of the chosen cover, or of the first frame; null for an empty project. */
   cover_thumb: string | null;
+  /** When it was moved to Archive; null while it's on the main list. */
+  archived_at: number | null;
 }

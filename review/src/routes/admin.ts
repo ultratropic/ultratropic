@@ -40,7 +40,7 @@ admin.get('/me', async (c) => {
 /** Dashboard: projects with album/image/reviewer/select counts in one round trip. */
 admin.get('/projects', async (c) => {
   const { results } = await c.env.DB.prepare(
-    `SELECT p.id, p.slug, p.name, p.description, p.status, p.preview_edge, p.created_at,
+    `SELECT p.id, p.slug, p.name, p.description, p.status, p.preview_edge, p.created_at, p.archived_at,
             p.password_hash IS NOT NULL AS has_password,
             (SELECT COUNT(*) FROM albums    a WHERE a.project_id = p.id) AS album_count,
             (SELECT COUNT(*) FROM images    i WHERE i.project_id = p.id) AS image_count,
@@ -275,7 +275,7 @@ admin.post('/projects/:pid/view-link', async (c) => {
 
 /** Per-project settings the owner can change after creating it. */
 admin.post('/projects/:pid/settings', async (c) => {
-  type Body = { allowDownloads?: boolean; kind?: string; brief?: string | null };
+  type Body = { allowDownloads?: boolean; kind?: string; brief?: string | null; archived?: boolean };
   const body = await c.req.json<Body>().catch(() => ({}) as Body);
   const sets: string[] = [];
   const values: unknown[] = [];
@@ -291,6 +291,11 @@ admin.post('/projects/:pid/settings', async (c) => {
     if (body.brief !== null && typeof body.brief !== 'string') return c.json({ error: 'brief: string or null' }, 400);
     const brief = body.brief?.trim().slice(0, 4000) || null;
     sets.push('description = ?'); values.push(brief);
+  }
+  if (body.archived !== undefined) {
+    if (typeof body.archived !== 'boolean') return c.json({ error: 'archived: boolean' }, 400);
+    // Off the project list, into Archive. Links keep working.
+    sets.push('archived_at = ?'); values.push(body.archived ? Date.now() : null);
   }
   if (!sets.length) return c.json({ error: 'nothing to change' }, 400);
   const res = await c.env.DB.prepare(`UPDATE projects SET ${sets.join(', ')} WHERE id = ?`)
