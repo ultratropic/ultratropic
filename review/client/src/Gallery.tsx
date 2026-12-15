@@ -1481,6 +1481,10 @@ export default function Gallery({
               title={data.project.archived ? 'Back on the project list' : 'Off the project list, into Archive. Its links keep working.'}
               onClick={async () => {
                 const archived = !data.project.archived;
+                const ok = window.confirm(archived
+                  ? `Archive "${data.project.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
+                  : `Restore "${data.project.name}" to your project list?`);
+                if (!ok) return;
                 await api(`/api/admin/projects/${data.project.id}/settings`, {
                   method: 'POST', body: JSON.stringify({ archived }),
                 });
@@ -1521,9 +1525,11 @@ export default function Gallery({
               className="ghost danger"
               onClick={async () => {
                 const ok = window.confirm(
-                  `Delete "${data.project.name}"?\n\n${data.albums.length} albums and ${images.length} images will be permanently removed, along with every selection. This cannot be undone.`,
+                  `Delete "${data.project.name}"?\n\n${data.albums.length} albums and ${images.length} images will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
+                  (data.project.archived ? '' : '\n\nTo keep it out of the way instead, choose Archive project.'),
                 );
                 if (!ok) return;
+                if (window.prompt(`To delete "${data.project.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
                 await api(`/api/admin/projects/${data.project.id}`, { method: 'DELETE' });
                 onBack?.();
               }}

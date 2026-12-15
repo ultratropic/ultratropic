@@ -154,6 +154,19 @@ export default function App() {
   const [viewing, setViewingState] = useState<string | null>(projectFromPath);
   const [archive, setArchiveState] = useState(archiveFromUrl);
   const archiveRef = useRef(archive);
+  /** Which project's ⋯ menu is open, and which link was just copied. */
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+  useEffect(() => {
+    if (!menuFor) return;
+    const onDown = (e: Event) => {
+      if (!(e.target as HTMLElement | null)?.closest?.('.album-menu')) setMenuFor(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuFor(null); };
+    document.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [menuFor]);
   archiveRef.current = archive;
   const listPath = (a: boolean) => (a ? '/?archive' : '/');
   const showArchive = (a: boolean) => {
@@ -209,26 +222,74 @@ export default function App() {
     e.preventDefault();
     setViewing(id);
   };
-  /** Moves a project into Archive, or back. Optimistic; a failure puts it back. */
+  /** Moves a project into Archive, or back, once confirmed. Optimistic; a failure puts it back. */
   const setArchived = async (p: Project, archived: boolean) => {
+    const ok = window.confirm(archived
+      ? `Archive "${p.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
+      : `Restore "${p.name}" to your project list?`);
+    if (!ok) return;
     const was = p.archived_at;
     setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: archived ? Date.now() : null } : x)));
     try {
       await api(`/api/admin/projects/${p.id}/settings`, { method: 'POST', body: JSON.stringify({ archived }) });
-    } catch {
+    } catch (err) {
       setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: was } : x)));
+      window.alert(`Couldn't ${archived ? 'archive' : 'restore'} "${p.name}": ${(err as Error).message}`);
+    }
+  };
+  /** Deletes a project for good: says exactly what goes, then asks for DELETE to be typed. */
+  const deleteProject = async (p: Project) => {
+    const ok = window.confirm(
+      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${p.image_count} images will be permanently removed, ` +
+      `along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
+      (archive ? '' : '\n\nTo keep it out of the way instead, choose Archive.'),
+    );
+    if (!ok) return;
+    if (window.prompt(`To delete "${p.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
+    try {
+      await api(`/api/admin/projects/${p.id}`, { method: 'DELETE' });
+      setProjects((list) => list.filter((x) => x.id !== p.id));
+    } catch (err) {
+      window.alert(`Couldn't delete "${p.name}": ${(err as Error).message}`);
     }
   };
   const archivedCount = projects.filter((p) => p.archived_at).length;
   const shown = projects.filter((p) => (archive ? !!p.archived_at : !p.archived_at));
-  const archiveButton = (p: Project, className: string) => (
-    <button
-      className={`text-btn ${className}`}
-      title={archive ? 'Move back to Projects' : 'Move to Archive. Its links keep working.'}
-      onClick={() => void setArchived(p, !archive)}
-    >
-      {archive ? 'Restore' : 'Archive'}
-    </button>
+  /** A project's ⋯: copy the reviewer link, archive or restore, delete. */
+  const projectMenu = (p: Project, className: string) => (
+    <span className={`album-menu ${className}${menuFor === p.id ? ' open' : ''}`}>
+      <button
+        className="text-btn album-menu-btn"
+        aria-label={`${p.name}: share, archive or delete`}
+        aria-haspopup="menu"
+        aria-expanded={menuFor === p.id}
+        onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}
+      >
+        ⋯
+      </button>
+      {menuFor === p.id && (
+        <span className="album-menu-list" role="menu">
+          {p.slug && (
+            <button role="menuitem" title="The link reviewers open: every album" onClick={async () => {
+              await navigator.clipboard.writeText(`${location.origin}/p/${p.slug}`).catch(() => {});
+              setCopied(p.id);
+              setTimeout(() => {
+                setCopied((c) => (c === p.id ? null : c));
+                setMenuFor((m) => (m === p.id ? null : m));
+              }, 900);
+            }}>
+              {copied === p.id ? 'Copied' : 'Copy reviewer link'}
+            </button>
+          )}
+          <button role="menuitem" onClick={() => { setMenuFor(null); void setArchived(p, !p.archived_at); }}>
+            {p.archived_at ? 'Restore to Projects' : 'Archive'}
+          </button>
+          <button role="menuitem" className="danger" onClick={() => { setMenuFor(null); void deleteProject(p); }}>
+            Delete project
+          </button>
+        </span>
+      )}
+    </span>
   );
 
   const meta = (p: Project) => (
@@ -292,7 +353,7 @@ export default function App() {
                 <span className="row-name">{p.name}</span>
                 <span className="meta">{meta(p)}</span>
               </a>
-              {archiveButton(p, 'row-action')}
+              {projectMenu(p, 'row-action')}
             </div>
           ))}
         </div>
@@ -311,7 +372,7 @@ export default function App() {
                 <span className="card-name">{p.name}</span>
                 <span className="meta">{meta(p)}</span>
               </a>
-              {archiveButton(p, 'card-action')}
+              {projectMenu(p, 'card-action')}
             </div>
           ))}
         </div>

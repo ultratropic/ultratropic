@@ -710,14 +710,13 @@ button.settings-toggle { width: 100%; }
 .dash-tabs .text-btn.on { color: var(--fg); }
 .rows .row-item { align-items: center; }
 .rows .row-item .row-link { flex: 1; min-width: 0; display: flex; align-items: center; gap: 16px; }
-.row-action { flex-shrink: 0; font-size: 12px; }
+.row-action { flex-shrink: 0; }
 .card-wrap { position: relative; min-width: 0; }
-.card-action {
-  position: absolute; top: 8px; right: 8px; padding: 4px 9px; font-size: 12px;
-  background: rgba(255, 255, 255, 0.92); color: var(--fg); border-radius: 3px;
-  opacity: 0; transition: opacity 0.15s;
+/* The ⋯ sits on the cover's corner: shown on hover, while open, and always on touch screens. */
+.card-action { position: absolute; top: 8px; right: 8px; opacity: 0; transition: opacity 0.15s; }
+.card-action > .album-menu-btn {
+  padding: 3px 8px 6px; background: rgba(255, 255, 255, 0.92); color: var(--fg); border-radius: 3px;
 }
-.card-wrap:hover .card-action, .card-action:focus-visible { opacity: 1; }
-.card-action:hover { color: var(--fg); background: #fff; }
+.card-wrap:hover .card-action, .card-action.open, .card-action:focus-within { opacity: 1; }
 @media (hover: none) { .card-action { opacity: 1; } }
 .rows .row-item a:hover { text-decoration: none; }
