@@ -278,7 +278,7 @@ export default function App() {
                 setMenuFor((m) => (m === p.id ? null : m));
               }, 900);
             }}>
-              {copied === p.id ? 'Copied' : 'Copy reviewer link'}
+              {copied === p.id ? 'Copied' : 'Copy link'}
             </button>
           )}
           <button role="menuitem" onClick={() => { setMenuFor(null); void setArchived(p, !p.archived_at); }}>
