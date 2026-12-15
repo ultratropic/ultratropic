@@ -208,6 +208,24 @@ export default function Gallery({
   /** Phones: the sidebar lives behind this full-screen menu. */
   const [menuOpen, setMenuOpen] = useState(false);
   const [c1Help, setC1Help] = useState(false);
+  /** Owner: rarely used project settings (downloads, casting, reset, delete) live behind one button. */
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  /** Reviewers: the other people's selects, folded away until asked for (null = decide by the view). */
+  const [peopleOpen, setPeopleOpen] = useState<boolean | null>(null);
+  /** Sidebar album groups ("Day 1 · Look 01" → under "Day 1"), opened or closed by hand. */
+  const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
+  /** Owner: which album's ⋯ menu (copy link, private link, delete) is open. */
+  const [albumMenu, setAlbumMenu] = useState<string | null>(null);
+  useEffect(() => {
+    if (!albumMenu) return;
+    const onDown = (e: Event) => {
+      if (!(e.target as HTMLElement | null)?.closest?.('.album-menu')) setAlbumMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAlbumMenu(null); };
+    document.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
+  }, [albumMenu]);
   /** Casting: narrow the view to names containing this. */
   const [query, setQuery] = useState('');
   const [editingBrief, setEditingBrief] = useState<string | null>(null);
@@ -991,38 +1009,99 @@ export default function Gallery({
                 : casting ? 'All talent' : 'All photos';
   const viewCount = mode === 'browse' ? countUnits(visible) : null;
 
-  /** Copy link, private link and delete for one album (an album's header, or the agency picked in a casting). */
+  /** Copy link, private link and delete for one album, behind a ⋯ (an album's header, or the agency picked in a casting). */
   const albumActions = (album: GalleryData['albums'][number], i: number) => (
-    <>
-      {shareBase && (
-        <button
-          className="text-btn"
-          title="The full project, opened at this album"
-          onClick={async () => {
-            await navigator.clipboard.writeText(`${shareBase}?album=${album.slug}&shared=1`).catch(() => {});
-            setCopiedAlbum(album.id);
-            setTimeout(() => setCopiedAlbum((c) => (c === album.id ? null : c)), 1500);
-          }}
-        >
-          {copiedAlbum === album.id ? 'Copied' : 'Copy link'}
-        </button>
-      )}
+    <span className="album-menu">
       <button
-        className="text-btn"
-        title="A link to this album only, optionally with its own password"
-        onClick={() => setSharing(sharing === album.id ? null : album.id)}
+        className="text-btn album-menu-btn"
+        aria-label={`${album.name}: links and delete`}
+        aria-haspopup="menu"
+        aria-expanded={albumMenu === album.id}
+        onClick={() => setAlbumMenu(albumMenu === album.id ? null : album.id)}
       >
-        Private link
+        ⋯
       </button>
-      <button className="text-btn danger" onClick={async () => {
-        const n = images.filter((x) => x.album === i).length;
-        if (!window.confirm(`Delete album "${album.name}" and its ${n} images, with their selects and notes? This cannot be undone.`)) return;
-        await api(`/api/admin/albums/${album.id}`, { method: 'DELETE' });
-        setAgency(null);
-        void loadGallery();
-      }}>Delete</button>
-    </>
+      {albumMenu === album.id && (
+        <span className="album-menu-list" role="menu">
+          {shareBase && (
+            <button
+              role="menuitem"
+              title="The full project, opened at this album"
+              onClick={async () => {
+                await navigator.clipboard.writeText(`${shareBase}?album=${album.slug}&shared=1`).catch(() => {});
+                setCopiedAlbum(album.id);
+                setTimeout(() => {
+                  setCopiedAlbum((c) => (c === album.id ? null : c));
+                  setAlbumMenu((m) => (m === album.id ? null : m));
+                }, 900);
+              }}
+            >
+              {copiedAlbum === album.id ? 'Copied' : 'Copy link'}
+            </button>
+          )}
+          <button
+            role="menuitem"
+            title="A link to this album only, optionally with its own password"
+            onClick={() => { setAlbumMenu(null); setSharing(sharing === album.id ? null : album.id); }}
+          >
+            {sharing === album.id ? 'Hide private link' : 'Private link'}
+          </button>
+          <button role="menuitem" className="danger" onClick={async () => {
+            setAlbumMenu(null);
+            const n = images.filter((x) => x.album === i).length;
+            if (!window.confirm(`Delete album "${album.name}" and its ${n} images, with their selects and notes? This cannot be undone.`)) return;
+            await api(`/api/admin/albums/${album.id}`, { method: 'DELETE' });
+            setAgency(null);
+            void loadGallery();
+          }}>Delete album</button>
+        </span>
+      )}
+    </span>
   );
+
+  /**
+   * Albums named "Group · Name" (e.g. "Day 1 · Look 01"), in two or more groups,
+   * are listed under a folding heading per group, each by its short name.
+   */
+  const albumGroups = (() => {
+    if (casting) return null;
+    const split = data.albums.map((a) => {
+      const at = a.name.indexOf(' · ');
+      return at > 0 ? { group: a.name.slice(0, at).trim(), short: a.name.slice(at + 3).trim() } : null;
+    });
+    if (split.length === 0 || split.some((x) => !x || !x.short)) return null;
+    const groups = new Map<string, number[]>();
+    split.forEach((x, i) => (groups.get(x!.group) ?? groups.set(x!.group, []).get(x!.group)!).push(i));
+    if (groups.size < 2 || groups.size === split.length) return null;
+    return { groups: [...groups].map(([label, albums]) => ({ label, albums })), short: split.map((x) => x!.short) };
+  })();
+  const totalLabel = (t: { n: number; mine: number }) => (t.mine > 0 ? `${t.mine}/${t.n}` : t.n);
+  const albumLink = (i: number, label: string) => {
+    const a = data.albums[i]!;
+    // Totals, not the filtered view: the sidebar is a map of the whole
+    // shoot and shouldn't read "0" everywhere because a filter is active.
+    const total = albumTotals.get(i) ?? { n: 0, mine: 0 };
+    return (
+      <button
+        key={a.id}
+        className={`side-link${activeAlbum === i && mode === 'browse' ? ' active' : ''}`}
+        title={label !== a.name ? a.name : undefined}
+        onClick={() => {
+          setMode('browse');
+          // After this render: the section exists again, and on a phone the
+          // menu has closed and released its scroll lock.
+          setTimeout(() =>
+            sectionRefs.current[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+        }}
+      >
+        <span className="side-name">
+          {label}
+          {admin && a.shareToken && <span className="lock" title={a.hasPassword ? 'Client link, password protected' : 'Client link'}>{a.hasPassword ? '🔒' : '↗'}</span>}
+        </span>
+        <span className="meta">{totalLabel(total)}</span>
+      </button>
+    );
+  };
 
   /** Who's reviewing (or "a guest"), with the way to change it. */
   const whoLine = data.me.id ? (
@@ -1042,6 +1121,10 @@ export default function Gallery({
     </p>
   );
   const curated = data.curated ?? null;
+
+  // A reviewer's own picks are "My selects": the list is everyone else, folded unless you're looking at one of them.
+  const listedPeople = admin ? people : people.filter((r) => !r.isMe);
+  const peopleShown = admin || (peopleOpen ?? (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id)));
 
   const albumTitle = data.albums.length === 1 && !admin && !data.project.slug ? data.albums[0]!.name : null;
 
@@ -1084,7 +1167,7 @@ export default function Gallery({
         // On a phone, choosing where to go closes the menu; utility buttons
         // (rename, copy link, delete) leave it open.
         onClick={(e) => {
-          if ((e.target as HTMLElement).closest('.side-link, .closes-menu')) setMenuOpen(false);
+          if ((e.target as HTMLElement).closest('.side-link:not(.side-toggle), .closes-menu')) setMenuOpen(false);
         }}
       >
         <button className="side-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
@@ -1093,7 +1176,7 @@ export default function Gallery({
         <h2 className="side-title">{data.project.name}</h2>
         {albumTitle && <p className="meta" style={{ margin: '0 0 4px' }}>{albumTitle}</p>}
         {viewOnly && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
-        {!admin && <div style={{ height: 16 }} />}
+        {!admin && (viewOnly ? <div style={{ height: 16 }} /> : <div className="side-who">{whoLine}</div>)}
         {admin ? (
           <p className="meta" style={{ marginBottom: 20 }}>
             Reviewing as {data.me.name} ·{' '}
@@ -1126,7 +1209,12 @@ export default function Gallery({
             { key: 'agreed', label: AGREED, n: agreedCount, title: AGREED_WORDS },
             { key: 'everyone', label: 'Everyone', n: everyoneCount, title: EVERYONE_WORDS },
             { key: 'notes', label: 'Notes', n: notesCount, title: 'Photos with retouch notes' },
-          ] as const).filter((f) => !viewOnly || f.key === 'all' || f.key === 'any').map((f) => (
+          ] as const)
+            .filter((f) => viewOnly ? f.key === 'all' || f.key === 'any'
+              : admin || f.key === 'all' || f.key === 'mine' || f.key === 'any' || f.key === 'notes')
+            // Empty filters say nothing; the one you're on stays, so it can't vanish under you.
+            .filter((f) => f.key === 'all' || f.n > 0 || (filter.kind === f.key && mode !== 'stats'))
+            .map((f) => (
             <button
               key={f.key}
               title={'title' in f ? f.title : undefined}
@@ -1138,8 +1226,14 @@ export default function Gallery({
               <span className="meta">{f.n}</span>
             </button>
           ))}
-          {people.length > 0 && <div className="side-sub">People</div>}
-          {people.map((r) => (
+          {listedPeople.length > 0 && (admin ? <div className="side-sub">People</div> : (
+            <button className="side-sub side-toggle" aria-expanded={peopleShown}
+              onClick={() => setPeopleOpen(!peopleShown)}>
+              <span>People · {listedPeople.length}</span>
+              <span aria-hidden="true">{peopleShown ? '▾' : '▸'}</span>
+            </button>
+          ))}
+          {peopleShown && listedPeople.map((r) => (
             <button
               key={r.id}
               className={`side-link${filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats' ? ' active' : ''}`}
@@ -1152,24 +1246,6 @@ export default function Gallery({
               <span className="meta">{r.count}</span>
             </button>
           ))}
-          {admin && !casting && dupCount > 0 && (
-            <button
-              className={`side-link${filter.kind === 'dup' && mode !== 'stats' ? ' active' : ''}`}
-              onClick={() => { setFilter({ kind: 'dup' }); setMode('browse'); }}
-              title="Different files that point at the same RAW, or the same file uploaded twice"
-            >
-              <span className="side-name">Possible duplicates</span>
-              <span className="meta">{dupCount}</span>
-            </button>
-          )}
-          {admin && images.length > 0 && (
-            <button
-              className={`side-link${mode === 'stats' ? ' active' : ''}`}
-              onClick={() => setMode(mode === 'stats' ? 'browse' : 'stats')}
-            >
-              <span className="side-name">People &amp; stats</span>
-            </button>
-          )}
         </nav>
 
         {admin && images.length > 0 && casting && (
@@ -1274,34 +1350,47 @@ export default function Gallery({
               </button>
             );
           })}
-          {!casting && data.albums.map((a, i) => {
-            // Totals, not the filtered view: the sidebar is a map of the whole
-            // shoot and shouldn't read "0" everywhere because a filter is active.
-            const total = albumTotals.get(i) ?? { n: 0, mine: 0 };
+          {!casting && (albumGroups ? albumGroups.groups.map((g) => {
+            const open = groupOpen[g.label] ?? g.albums.includes(activeAlbum);
+            const total = g.albums.reduce((t, i) => {
+              const x = albumTotals.get(i);
+              return { n: t.n + (x?.n ?? 0), mine: t.mine + (x?.mine ?? 0) };
+            }, { n: 0, mine: 0 });
             return (
-              <button
-                key={a.id}
-                className={`side-link${activeAlbum === i && mode === 'browse' ? ' active' : ''}`}
-                onClick={() => {
-                  setMode('browse');
-                  // After this render: the section exists again, and on a phone the
-                  // menu has closed and released its scroll lock.
-                  setTimeout(() =>
-                    sectionRefs.current[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
-                }}
-              >
-                <span className="side-name">
-                  {a.name}
-                  {admin && a.shareToken && <span className="lock" title={a.hasPassword ? 'Client link, password protected' : 'Client link'}>{a.hasPassword ? '🔒' : '↗'}</span>}
-                </span>
-                <span className="meta">{total.mine > 0 ? `${total.mine}/${total.n}` : total.n}</span>
-              </button>
+              <div key={g.label} className="album-group">
+                <button className="side-link side-toggle album-group-head" aria-expanded={open}
+                  onClick={() => setGroupOpen((o) => ({ ...o, [g.label]: !open }))}>
+                  <span className="side-name"><span className="caret" aria-hidden="true">{open ? '▾' : '▸'}</span>{g.label}</span>
+                  <span className="meta">{totalLabel(total)}</span>
+                </button>
+                {open && g.albums.map((i) => albumLink(i, albumGroups.short[i]!))}
+              </div>
             );
-          })}
+          }) : data.albums.map((a, i) => albumLink(i, a.name)))}
         </nav>
 
         {admin ? (
           <div className="side-foot">
+            {images.length > 0 && (
+              <nav className="side-tools">
+                <button
+                  className={`side-link${mode === 'stats' ? ' active' : ''}`}
+                  onClick={() => setMode(mode === 'stats' ? 'browse' : 'stats')}
+                >
+                  <span className="side-name">People &amp; stats</span>
+                </button>
+                {!casting && dupCount > 0 && (
+                  <button
+                    className={`side-link${filter.kind === 'dup' && mode !== 'stats' ? ' active' : ''}`}
+                    onClick={() => { setFilter({ kind: 'dup' }); setMode('browse'); }}
+                    title="Different files that point at the same RAW, or the same file uploaded twice"
+                  >
+                    <span className="side-name">Possible duplicates</span>
+                    <span className="meta">{dupCount}</span>
+                  </button>
+                )}
+              </nav>
+            )}
             {downloadButton}
             {(images.length > 0 || mode !== 'upload') && (
               <button className="ghost closes-menu" style={{ width: '100%', marginBottom: 10 }}
@@ -1339,6 +1428,11 @@ export default function Gallery({
                 )}
               </>
             )}
+            <button className="ghost settings-toggle" aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}>
+              {settingsOpen ? 'Hide settings' : 'Settings'}
+            </button>
+            {settingsOpen && <div className="settings-panel">
             <label className="radio setting">
               <input
                 type="checkbox"
@@ -1417,11 +1511,11 @@ export default function Gallery({
             >
               Delete project
             </button>
+            </div>}
           </div>
         ) : viewOnly ? null : (
           <div className="side-foot">
             {downloadButton}
-            {whoLine}
           </div>
         )}
       </aside>
