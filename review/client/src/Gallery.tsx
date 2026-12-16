@@ -312,7 +312,9 @@ export default function Gallery({
     if (menuOpen && sideRef.current) sideRef.current.scrollTop = 0;
   }, [menuOpen]);
 
-  useEffect(() => {
+  // A layout effect: the lock comes off in the same commit that closes the menu,
+  // before anything tries to scroll the page (a locked page won't scroll on iOS).
+  useLayoutEffect(() => {
     if (!menuOpen) return;
     const html = document.documentElement;
     const prevBody = document.body.style.overflow;
@@ -1090,10 +1092,16 @@ export default function Gallery({
         title={label !== a.name ? a.name : undefined}
         onClick={() => {
           setMode('browse');
-          // After this render: the section exists again, and on a phone the
-          // menu has closed and released its scroll lock.
-          setTimeout(() =>
-            sectionRefs.current[i]?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 0);
+          // Two frames on: the section exists again, and on a phone the menu has
+          // closed and the page can scroll. A long way is a jump, not an animation:
+          // a big shoot is hundreds of thousands of pixels tall on a phone, and iOS
+          // Safari drops a smooth scroll that long (you stay where you were).
+          requestAnimationFrame(() => requestAnimationFrame(() => {
+            const el = sectionRefs.current[i];
+            if (!el) return;
+            const far = Math.abs(el.getBoundingClientRect().top) > window.innerHeight * 2;
+            el.scrollIntoView({ behavior: far ? 'auto' : 'smooth', block: 'start' });
+          }));
         }}
       >
         <span className="side-name">
