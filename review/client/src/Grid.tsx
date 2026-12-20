@@ -287,9 +287,11 @@ export default function Grid({
                   title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
                   onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
                 >
-                  <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-                    <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                  {img.final ? (
+                    <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                      <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  ) : <span aria-hidden="true">+</span>}
                   Final
                 </button>
               )}

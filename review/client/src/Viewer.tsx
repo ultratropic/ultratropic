@@ -987,25 +987,28 @@ export default function Viewer({
           <span className="viewer-picks">
             {onFinal && (
               <button
-                className={`final-btn big${img.final ? ' on' : ''}`}
+                className={`final-btn big quiet${img.final ? ' on' : ''}`}
                 aria-pressed={!!img.final}
                 title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
                 onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
               >
-                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
-                  <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                </svg>
-                Final
+                {img.final && (
+                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                    <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                )}
+                {img.final ? 'In final' : 'Add to final'}
               </button>
             )}
+            {onFinal && onToggle && !heartOnPhoto && <span className="picks-sep" aria-hidden="true" />}
             {onToggle && !heartOnPhoto ? (
               <button
                 className={`heart big${img.mine ? ' on' : ''}`}
                 aria-pressed={!!img.mine}
                 onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
               >
-                {/* The red fill says it's selected; the word stays put. */}
-                {img.mine ? '♥' : '♡'} Select
+                {/* The main action: dark until picked, then the heart's red. */}
+                {img.mine ? '♥ Selected' : '♡ Select'}
               </button>
             ) : null}
           </span>

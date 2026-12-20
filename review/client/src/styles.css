@@ -836,3 +836,44 @@ button.settings-toggle { width: 100%; }
   background: var(--final); border: 1px solid var(--final); color: #fff;
 }
 .picker.final-by { color: var(--final); font-weight: 500; }
+
+/* ---- bigger, clearer controls (Dec 2026) ---- */
+.text-btn {
+  font-size: 13px; color: #5c5c5c; padding: 4px 0;
+  text-decoration: underline; text-decoration-color: transparent; text-underline-offset: 3px;
+}
+.text-btn:hover { color: var(--fg); text-decoration-color: currentColor; }
+.side-link { padding: 9px 10px; font-size: 14px; }
+.side-link .meta { font-size: 13px; }
+button.side-sub.side-toggle { font-size: 11px; padding: 6px 0; }
+.album-menu-btn { font-size: 20px; padding: 2px 8px; }
+.viewer-zoom button { min-width: 36px; height: 36px; font-size: 18px; }
+.viewer-zoom .zoom-level { font-size: 13px; min-width: 54px; }
+.viewer-notes-btn { padding: 8px 14px; font-size: 14px; }
+.viewer-close { width: 40px; height: 40px; font-size: 28px; }
+.tile-download { width: 34px; height: 30px; }
+/* Tile heart: the thing people click most, so the biggest target on a tile. */
+.heart { font-size: 18px; padding: 5px 10px; right: 8px; bottom: 8px; }
+.heart .count { font-size: 12px; }
+/* Tile Final: smaller and quieter than the heart, top corner, "+ Final" until it's in. */
+.final-btn:not(.big):not(.on) { font-weight: 400; background: rgba(0, 0, 0, 0.35); }
+
+/* Full screen: Select is the main action (dark, then red); Final sits apart, small and outlined. */
+.viewer-picks { align-items: center; gap: 14px; }
+.viewer-picks .heart.big {
+  min-width: 150px; justify-content: center; padding: 12px 26px;
+  font-size: 16px; font-weight: 500; background: var(--fg); border-color: var(--fg); color: #fff;
+}
+.viewer-picks .heart.big:hover { background: #333; border-color: #333; }
+.viewer-picks .heart.big.on, .viewer-picks .heart.big.on:hover { background: var(--select); border-color: var(--select); }
+.picks-sep { width: 1px; height: 28px; background: var(--line); }
+.final-btn.big.quiet {
+  font-size: 13px; font-weight: 400; padding: 7px 12px; gap: 6px;
+  color: var(--final); border-color: color-mix(in srgb, var(--final) 45%, transparent);
+}
+.final-btn.big.quiet:hover { border-color: var(--final); background: color-mix(in srgb, var(--final) 8%, transparent); }
+.final-btn.big.quiet.on, .final-btn.big.quiet.on:hover { background: var(--final); border-color: var(--final); color: #fff; }
+@media (max-width: 760px) {
+  .viewer-picks { width: 100%; }
+  .viewer-picks .heart.big { flex: 1; padding: 13px 16px; }
+}
