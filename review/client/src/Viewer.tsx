@@ -920,6 +920,11 @@ export default function Viewer({
 
       {/* Who picked it, like a caption: a heart and a name per person. */}
       <div className="viewer-pickers" aria-live="polite">
+        {img.final && (
+          <span className="picker final-by">
+            <span aria-hidden="true">✓</span> Final{img.finalBy ? ` · added by ${img.finalBy}` : ''}
+          </span>
+        )}
         {pickers.slice(0, shownPickers()).map((name, i) => (
           // Two reviewers can share a name, so the position is part of the key.
           <span key={`${i}-${name}`} className="picker">
@@ -984,7 +989,7 @@ export default function Viewer({
               <button
                 className={`final-btn big${img.final ? ' on' : ''}`}
                 aria-pressed={!!img.final}
-                title={img.final ? 'In Final selects · click to take out' : 'Add to Final selects'}
+                title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
                 onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
               >
                 <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">

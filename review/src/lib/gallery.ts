@@ -2,6 +2,7 @@ import { rawMatch, talentGroupName } from '../../shared/names';
 import type { Env } from '../types';
 import { inCurated, curatedSections, type CuratedLink } from './curated';
 import { videosFor } from './videos';
+import { listFinals, type FinalRow } from './finals';
 
 interface Options {
   projectId: string;
@@ -69,9 +70,8 @@ export async function buildGallery(env: Env, o: Options) {
     )
       .bind(o.projectId)
       .all<{ image_id: string; reviewer_id: string; resolved_at: number | null }>(),
-    env.DB.prepare(`SELECT image_id FROM finals WHERE project_id = ? ORDER BY created_at`)
-      .bind(o.projectId)
-      .all<{ image_id: string }>(),
+    // Curated links show no finals; skip the query.
+    o.curated ? Promise.resolve([] as FinalRow[]) : listFinals(env, { projectId: o.projectId, viewerId: o.reviewerId, admin: o.admin }),
   ]);
 
   const allowed = o.albumIds ? new Set(o.albumIds) : null;
@@ -167,7 +167,7 @@ export async function buildGallery(env: Env, o: Options) {
       .filter((r) => r.isMe || r.count > 0 || o.admin),
     selectionsByReviewer,
     // Final selects: one shared list. A curated link is a clean page of your own picks, so none there.
-    finals: curated ? [] : finalsRes.results.map((f) => f.image_id).filter((id) => visibleIds.has(id)),
+    finals: curated ? [] : finalsRes.filter((f) => visibleIds.has(f.id)),
     videos,
     fields: ['id', 'filename', 'thumb', 'preview', 'w', 'h', 'album', 'selects', 'mine', 'dup', 'name', 'link', 'info', 'notes', 'notesOpen', 'group'],
     rows: images.map((i) => [

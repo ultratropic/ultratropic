@@ -20,6 +20,8 @@ export interface Img {
   notesOpen?: number;
   /** In the project's shared Final selects. */
   final?: boolean;
+  /** Who added it to Final selects ("You" for yourself); null if unknown or hidden. */
+  finalBy?: string | null;
 }
 
 interface Row {
@@ -115,7 +117,10 @@ export default function Grid({
   onDelete,
   onDownload,
   onFinal,
-  onDragPhoto,
+  onDragTile,
+  onDragEnd,
+  picked,
+  onPick,
   showNames = false,
   caption,
   rowHeight = TARGET_ROW_HEIGHT,
@@ -131,8 +136,13 @@ export default function Grid({
   onDownload?: (img: Img) => void;
   /** Add to or take out of Final selects; also makes tiles draggable onto the sidebar bucket. */
   onFinal?: (id: string) => void;
-  /** A tile started (id) or stopped (null) being dragged. */
-  onDragPhoto?: (id: string | null) => void;
+  /** A tile started being dragged (desktop): the page decides what goes with it. */
+  onDragTile?: (img: Img, e: React.DragEvent, thumb: HTMLImageElement | null) => void;
+  onDragEnd?: () => void;
+  /** Tiles picked with ⌘- or shift-click, to drag or act on together. */
+  picked?: Set<string>;
+  /** ⌘/Ctrl-click toggles one; shift-click picks the run from the last one. */
+  onPick?: (id: string, range: boolean) => void;
   /** Filenames on the tiles — what tells two near-identical frames apart. */
   showNames?: boolean;
   /** One line under each photo (casting: name · agency). */
@@ -213,19 +223,21 @@ export default function Grid({
           {row.items.map(({ img, w, h }) => (
             <div key={img.id} style={{ width: w }}>
             <div
-              className={`tile${img.mine ? ' selected' : ''}${img.final ? ' final' : ''}`}
+              className={`tile${img.mine ? ' selected' : ''}${img.final ? ' final' : ''}${picked?.has(img.id) ? ' picked' : ''}`}
               style={{ width: w, height: h }}
-              draggable={!!onFinal}
-              onDragStart={onFinal ? (e) => {
-                // Firefox won't start a drag without data; the id itself travels through onDragPhoto.
-                e.dataTransfer.setData('text/plain', img.filename);
-                e.dataTransfer.effectAllowed = 'copy';
-                onDragPhoto?.(img.id);
-              } : undefined}
-              onDragEnd={onFinal ? () => onDragPhoto?.(null) : undefined}
+              draggable={!!onDragTile}
+              onDragStart={onDragTile ? (e) => onDragTile(img, e, e.currentTarget.querySelector('img')) : undefined}
+              onDragEnd={onDragTile ? () => onDragEnd?.() : undefined}
             >
               <button
-                onClick={() => onOpen(indexOf.get(img.id)!)}
+                onClick={(e) => {
+                  if (onPick && (e.metaKey || e.ctrlKey || e.shiftKey)) {
+                    e.preventDefault();
+                    onPick(img.id, e.shiftKey);
+                    return;
+                  }
+                  onOpen(indexOf.get(img.id)!);
+                }}
                 title={img.filename}
                 style={{
                   width: '100%', height: '100%', padding: 0, border: 'none', borderRadius: 0,
@@ -272,7 +284,7 @@ export default function Grid({
                   className={`final-btn${img.final ? ' on' : ''}`}
                   aria-pressed={!!img.final}
                   aria-label={img.final ? `Take ${img.filename} out of Final selects` : `Add ${img.filename} to Final selects`}
-                  title={img.final ? 'In Final selects · click to take out' : 'Add to Final selects'}
+                  title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
                   onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
                 >
                   <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">

@@ -14,6 +14,7 @@ import {
   dropCookie,
 } from '../lib/auth';
 import { buildGallery } from '../lib/gallery';
+import { listFinals, parseFinalsBody, setFinals } from '../lib/finals';
 import { curatedByToken, inCurated, type CuratedLink } from '../lib/curated';
 import type { Env, ReviewerSession, Vars } from '../types';
 
@@ -361,30 +362,32 @@ export function reviewerRoutes(resolve: Resolve) {
     return c.json({ selected: false, count: count?.n ?? 0 });
   });
 
-  // ---- final selects: one shared list per project; any named reviewer adds or removes ----
+  // ---- final selects: one shared list per project. Any named reviewer adds;
+  // a reviewer takes out only what they added (the owner, anything). ----
 
-  async function setFinal(c: Ctx, on: boolean) {
+  /** The finals this link can see; polled by the page so changes by others show up. */
+  r.get('/:key/finals', async (c) => {
+    const gate = await requireAccess(c);
+    if (gate instanceof Response) return gate;
+    if (gate.t.curated) return c.json({ error: 'not found' }, 404);
+    const finals = await listFinals(c.env, {
+      projectId: gate.t.project.id, viewerId: gate.s.rid, admin: false, albumId: gate.t.album?.id ?? null,
+    });
+    return c.json({ finals });
+  });
+
+  /** { ids, final }: add or take out up to 5000 frames; answers with those ids' state now. */
+  r.post('/:key/finals', async (c) => {
     const gate = await requireAccess(c, 'named');
     if (gate instanceof Response) return gate;
-    // A curated link is a page of your own picks; the shared finals aren't part of it.
     if (gate.t.curated) return c.json({ error: 'not found' }, 404);
-    const imageId = c.req.param('imageId')!;
-    if (!(await imageInScope(c, gate.t, imageId))) return c.json({ error: 'not found' }, 404);
-    if (on) {
-      await c.env.DB.prepare(
-        `INSERT OR IGNORE INTO finals (image_id, project_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
-      )
-        .bind(imageId, gate.t.project.id, gate.s.rid, Date.now())
-        .run();
-    } else {
-      await c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ? AND project_id = ?`)
-        .bind(imageId, gate.t.project.id)
-        .run();
-    }
-    return c.json({ final: on });
-  }
-  r.put('/:key/finals/:imageId', (c) => setFinal(c, true));
-  r.delete('/:key/finals/:imageId', (c) => setFinal(c, false));
+    const body = parseFinalsBody(await c.req.json().catch(() => null));
+    if (!body) return c.json({ error: 'bad request' }, 400);
+    const albumId = gate.t.album?.id ?? null;
+    await setFinals(c.env, { projectId: gate.t.project.id, reviewerId: gate.s.rid, ids: body.ids, final: body.final, albumId, anyAdder: false });
+    const finals = await listFinals(c.env, { projectId: gate.t.project.id, viewerId: gate.s.rid, admin: false, ids: body.ids, albumId });
+    return c.json({ finals });
+  });
 
   // ---- retouch notes (reviewers) ----
 

@@ -21,6 +21,45 @@ export interface GalleryImg extends Img {
   dup: boolean;
   /** Casting: 'men', 'women' or 'kids' when set for the person. */
   group?: TalentGroup | null;
+  /** You added it to Final selects (a reviewer may take out only their own). */
+  finalMine?: boolean;
+}
+
+/** One frame in Final selects, from the server. */
+interface FinalRow { id: string; by: string | null; mine: boolean }
+const finalState = (f?: FinalRow) =>
+  f ? { final: true, finalBy: f.mine ? 'You' : f.by, finalMine: f.mine } : { final: false, finalBy: null, finalMine: false };
+type FinalState = ReturnType<typeof finalState>;
+
+/**
+ * A small preview under the pointer while dragging (the whole tile would hide
+ * the target), with a count when several photos go together.
+ */
+function dragGhost(e: React.DragEvent, thumb: HTMLImageElement | null, n: number) {
+  try {
+    const wrap = document.createElement('div');
+    wrap.className = `drag-ghost${n > 1 ? ' many' : ''}`;
+    if (thumb && thumb.complete && thumb.naturalWidth) {
+      const k = Math.min(96 / thumb.naturalWidth, 96 / thumb.naturalHeight);
+      const w = Math.round(thumb.naturalWidth * k);
+      const h = Math.round(thumb.naturalHeight * k);
+      const c = document.createElement('canvas');
+      c.width = w * 2; c.height = h * 2;
+      c.style.width = `${w}px`; c.style.height = `${h}px`;
+      c.getContext('2d')?.drawImage(thumb, 0, 0, c.width, c.height);
+      wrap.appendChild(c);
+    }
+    if (n > 1) {
+      const b = document.createElement('span');
+      b.className = 'drag-count';
+      b.textContent = String(n);
+      wrap.appendChild(b);
+    }
+    if (!wrap.childElementCount) return;
+    document.body.appendChild(wrap);
+    e.dataTransfer.setDragImage(wrap, 20, 20);
+    setTimeout(() => wrap.remove(), 0);
+  } catch { /* the browser's own preview, then */ }
 }
 
 const GROUPS: Array<{ key: TalentGroup; label: string }> = [
@@ -46,8 +85,8 @@ interface GalleryData {
   albums: Album[];
   reviewers: Reviewer[];
   selectionsByReviewer: Record<string, string[]>;
-  /** The project's shared Final selects (image ids). Not on view-only or curated links. */
-  finals?: string[];
+  /** The project's shared Final selects. Not on view-only or curated links. */
+  finals?: FinalRow[];
   rows: unknown[][];
   /** View-only links: where the page opens — one person's selects, or (null) everyone's. */
   view?: { person: string | null };
@@ -270,7 +309,7 @@ export default function Gallery({
         setFilter(d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
       }
     }
-    const finals = new Set(d.finals ?? []);
+    const finals = new Map((d.finals ?? []).map((f) => [f.id, f]));
     setImages(
       d.rows.map((r) => ({
         id: r[0] as string,
@@ -289,7 +328,7 @@ export default function Gallery({
         notes: (r[13] as number) ?? 0,
         notesOpen: (r[14] as number) ?? 0,
         group: (r[15] as TalentGroup | null) ?? null,
-        final: finals.has(r[0] as string),
+        ...finalState(finals.get(r[0] as string)),
       })),
     );
     setSelectedBy(d.selectionsByReviewer ?? {});
@@ -521,41 +560,106 @@ export default function Gallery({
   }, [toggleNow, needName]);
 
   /**
-   * Final selects: one shared list. Optimistic like hearts, and per frame only
-   * the latest request's answer counts, so fast on-off taps can't land stale.
+   * Final selects: one shared list. Changes show at once and go to the server
+   * one after another, in order, so an add and its Undo can't cross on the way.
+   * Per frame, only the latest change's answer is applied.
    */
-  const finalFlight = useRef(new Map<string, number>());
-  const setFinalNow = useCallback((id: string, want: boolean) => {
-    const patch = (on: boolean) => {
-      imagesRef.current = imagesRef.current.map((img) => (img.id === id ? { ...img, final: on } : img));
-      setImages((list) => list.map((img) => (img.id === id ? { ...img, final: on } : img)));
-    };
-    const before = !!imagesRef.current.find((img) => img.id === id)?.final;
-    if (before === want) return;
-    patch(want);
-    const seq = (finalFlight.current.get(id) ?? 0) + 1;
-    finalFlight.current.set(id, seq);
-    api<{ final: boolean }>(`${base}/finals/${id}`, { method: want ? 'PUT' : 'DELETE' })
-      .then((res) => { if (finalFlight.current.get(id) === seq) patch(res.final); })
-      .catch((err) => { if (finalFlight.current.get(id) === seq) patch(before); onRemoved(err); });
-  }, [base, onRemoved]);
-  /** Add or take out; a guest is asked for their name first. */
-  const setFinal = useCallback((id: string, want: boolean) => {
-    needName('to build Final selects', () => setFinalNow(id, want));
-  }, [needName, setFinalNow]);
-  const toggleFinal = useCallback((id: string) => {
-    const img = imagesRef.current.find((x) => x.id === id);
-    if (img) setFinal(id, !img.final);
-  }, [setFinal]);
-  /** Tiles being dragged toward the Final selects bucket in the sidebar. */
-  const dragId = useRef<string | null>(null);
-  const [dragging, setDragging] = useState(false);
-  const [dropOver, setDropOver] = useState(false);
-  const onDragPhoto = useCallback((id: string | null) => {
-    dragId.current = id;
-    setDragging(id !== null);
-    if (id === null) setDropOver(false);
+  const finalQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const finalOp = useRef(0);
+  const finalLatest = useRef(new Map<string, number>());
+  /** Bumped by every change, so a refresh that started before one is thrown away. */
+  const finalEpoch = useRef(0);
+  const finalPending = useRef(0);
+  const [finalToast, setFinalToast] = useState<{ text: string; undo?: () => void; key: number } | null>(null);
+  const toastTimer = useRef(0);
+  const showFinalToast = useCallback((text: string, undo?: () => void) => {
+    clearTimeout(toastTimer.current);
+    setFinalToast({ text, undo, key: Date.now() });
+    toastTimer.current = window.setTimeout(() => setFinalToast(null), undo ? 7000 : 4500);
   }, []);
+  const patchFinals = useCallback((rows: Map<string, FinalState>) => {
+    if (!rows.size) return;
+    const apply = (img: GalleryImg) => { const x = rows.get(img.id); return x ? { ...img, ...x } : img; };
+    imagesRef.current = imagesRef.current.map(apply);
+    setImages((list) => list.map(apply));
+  }, []);
+  const sendFinals = useCallback((ids: string[], want: boolean) => {
+    if (!ids.length) return;
+    const op = ++finalOp.current;
+    finalEpoch.current++;
+    const idSet = new Set(ids);
+    const before = new Map<string, FinalState>();
+    for (const img of imagesRef.current) {
+      if (idSet.has(img.id)) before.set(img.id, { final: !!img.final, finalBy: img.finalBy ?? null, finalMine: !!img.finalMine });
+    }
+    for (const id of ids) finalLatest.current.set(id, op);
+    patchFinals(new Map(ids.map((id) => [id, want ? { final: true, finalBy: 'You', finalMine: true } : finalState()])));
+    const latest = (m: Map<string, FinalState>) =>
+      new Map([...m].filter(([id]) => finalLatest.current.get(id) === op));
+    finalPending.current++;
+    finalQueue.current = finalQueue.current.then(async () => {
+      try {
+        const settled = new Map<string, FinalState>();
+        for (let i = 0; i < ids.length; i += 2000) {
+          const chunk = ids.slice(i, i + 2000);
+          const res = await api<{ finals: FinalRow[] }>(`${base}/finals`, {
+            method: 'POST', body: JSON.stringify({ ids: chunk, final: want }),
+          });
+          const got = new Map(res.finals.map((f) => [f.id, f]));
+          for (const id of chunk) settled.set(id, finalState(got.get(id)));
+        }
+        patchFinals(latest(settled));
+      } catch (err) {
+        patchFinals(latest(before));
+        if (!onRemoved(err)) showFinalToast(`Couldn't save Final selects — check your connection and try again.`);
+      } finally {
+        finalPending.current--;
+        finalEpoch.current++;
+      }
+    });
+  }, [base, onRemoved, patchFinals, showFinalToast]);
+
+  /** Several tiles picked with ⌘- or shift-click, to drag or act on together. */
+  const [picked, setPicked] = useState<Set<string>>(() => new Set());
+  const pickAnchor = useRef<string | null>(null);
+  useEffect(() => { setPicked(new Set()); pickAnchor.current = null; }, [filter, mode, agency, who, query]);
+  useEffect(() => {
+    if (!picked.size || openIndex !== null) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setPicked(new Set()); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [picked.size, openIndex]);
+  /** Dragging: what goes, and whether it's over the drop area. */
+  const dragIds = useRef<string[] | null>(null);
+  const [dragCount, setDragCount] = useState(0);
+  const [dropOver, setDropOver] = useState(false);
+  const endDrag = useCallback(() => { dragIds.current = null; setDragCount(0); setDropOver(false); }, []);
+
+  // Others' changes to Final selects show up without a reload: every 30 s, and on coming back to the tab.
+  const hasData = !!data;
+  useEffect(() => {
+    if (!hasData || !finalsOn) return;
+    let stopped = false;
+    const poll = async () => {
+      if (document.visibilityState !== 'visible' || finalPending.current > 0) return;
+      const epoch = finalEpoch.current;
+      try {
+        const res = await api<{ finals: FinalRow[] }>(`${base}/finals`);
+        if (stopped || finalPending.current > 0 || epoch !== finalEpoch.current) return;
+        const got = new Map(res.finals.map((f) => [f.id, f]));
+        const changes = new Map<string, FinalState>();
+        for (const img of imagesRef.current) {
+          const x = finalState(got.get(img.id));
+          if (x.final !== !!img.final || x.finalBy !== (img.finalBy ?? null) || x.finalMine !== !!img.finalMine) changes.set(img.id, x);
+        }
+        patchFinals(changes);
+      } catch { /* try again next time */ }
+    };
+    const t = window.setInterval(poll, 30000);
+    const onVis = () => { if (document.visibilityState === 'visible') void poll(); };
+    document.addEventListener('visibilitychange', onVis);
+    return () => { stopped = true; clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+  }, [hasData, finalsOn, base, patchFinals]);
   const startZipRef = useRef<() => Promise<void>>(async () => {});
 
   const deleteImage = useCallback(async (id: string) => {
@@ -793,21 +897,107 @@ export default function Gallery({
     else toggle(members[0]!.id);
   };
 
-  /** A model's tile: in Final selects if any of their photos is; taking it out takes them all out. */
-  const toggleFinalTile = (id: string) => {
-    const img = images.find((x) => x.id === id);
-    const members = img && peopleByKey ? peopleByKey.get(personKey(img)) ?? [img] : null;
-    if (!members || members.length < 2) { toggleFinal(id); return; }
-    const inFinal = members.filter((m) => m.final);
-    if (inFinal.length) inFinal.forEach((m) => setFinal(m.id, false));
-    else setFinal(members[0]!.id, true);
+  /**
+   * Final selects by tile. In a casting a tile is a person: they're in if any
+   * of their photos is, and adding one that's already in does nothing.
+   * perPhoto (full screen) works on the one photo instead.
+   */
+  const unitWord = (n: number, perPhoto: boolean) =>
+    casting && !perPhoto ? `${n} ${n === 1 ? 'person' : 'people'}` : `${n} ${n === 1 ? 'photo' : 'photos'}`;
+  const finalUnits = (ids: string[], perPhoto: boolean) => {
+    const now = new Map(imagesRef.current.map((i) => [i.id, i]));
+    const seen = new Set<string>();
+    const out: GalleryImg[][] = [];
+    for (const id of ids) {
+      const img = now.get(id);
+      if (!img) continue;
+      const k = casting && !perPhoto ? personKey(img) : img.id;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const members = casting && !perPhoto ? (peopleByKey?.get(k) ?? [img]).map((m) => now.get(m.id) ?? m) : [img];
+      out.push(members.includes(img) ? members : [img, ...members.filter((m) => m.id !== img.id)]);
+    }
+    return out;
   };
-  const dropFinal = (id: string) => {
-    const img = images.find((x) => x.id === id);
-    const members = img && peopleByKey ? peopleByKey.get(personKey(img)) ?? [img] : null;
-    // Dropping always adds: a model already in, stays in.
-    if (members && members.length > 1 && members.some((m) => m.final)) return;
-    setFinal(members?.[0]?.id ?? id, true);
+  const addFinals = (ids: string[], perPhoto = false) => needName('to build Final selects', () => {
+    const units = finalUnits(ids, perPhoto);
+    const fresh = units.filter((u) => !u.some((m) => m.final));
+    const already = units.length - fresh.length;
+    if (!fresh.length) {
+      showFinalToast(already === 1 ? 'Already in Final selects' : `All ${already} are already in Final selects`);
+      return;
+    }
+    const add = fresh.map((u) => u[0]!.id);
+    sendFinals(add, true);
+    showFinalToast(
+      `Added ${unitWord(add.length, perPhoto)} to Final selects${already ? ` · ${already} already in` : ''}`,
+      () => { sendFinals(add, false); showFinalToast('Undone'); },
+    );
+  });
+  const removeFinals = (ids: string[], perPhoto = false) => needName('to build Final selects', () => {
+    const out: string[] = [];
+    let taken = 0;
+    const lockedBy: Array<string | null> = [];
+    for (const u of finalUnits(ids, perPhoto)) {
+      const inFinal = u.filter((m) => m.final);
+      if (!inFinal.length) continue;
+      const ok = inFinal.filter((m) => admin || m.finalMine);
+      const locked = inFinal.find((m) => !(admin || m.finalMine));
+      if (locked) lockedBy.push(locked.finalBy ?? null);
+      if (ok.length) { out.push(...ok.map((m) => m.id)); taken++; }
+    }
+    if (!out.length) {
+      if (lockedBy.length === 1) showFinalToast(`Added by ${lockedBy[0] ?? 'someone else'} — only they or the project owner can take it out`);
+      else if (lockedBy.length > 1) showFinalToast('Added by others — only they or the project owner can take those out');
+      return;
+    }
+    sendFinals(out, false);
+    showFinalToast(
+      `Took ${unitWord(taken, perPhoto)} out of Final selects${lockedBy.length ? ` · ${lockedBy.length} added by others stay` : ''}`,
+      () => { sendFinals(out, true); showFinalToast('Undone'); },
+    );
+  });
+  /** The ✓ Final on a tile: in or out. */
+  const toggleFinalTile = (id: string) => {
+    const [u] = finalUnits([id], false);
+    if (!u) return;
+    if (u.some((m) => m.final)) removeFinals([id]); else addFinals([id]);
+  };
+  /** Full screen (button or G): this one photo. */
+  const toggleFinalPhoto = (id: string) => {
+    const img = imagesRef.current.find((x) => x.id === id);
+    if (!img) return;
+    if (img.final) removeFinals([id], true); else addFinals([id], true);
+  };
+  const toggleFinalPhotoRef = useRef(toggleFinalPhoto);
+  toggleFinalPhotoRef.current = toggleFinalPhoto;
+
+  /** Tiles in screen order, for shift-click runs. */
+  const tileOrder = () => (casting ? tilesFor(visible) : visible).map((i) => i.id);
+  const pickedInOrder = () => tileOrder().filter((id) => picked.has(id));
+  const onPick = (id: string, range: boolean) => {
+    const order = tileOrder();
+    const a = pickAnchor.current ? order.indexOf(pickAnchor.current) : -1;
+    const b = order.indexOf(id);
+    setPicked((cur) => {
+      const next = new Set(cur);
+      if (range && a >= 0 && b >= 0) {
+        for (let i = Math.min(a, b); i <= Math.max(a, b); i++) next.add(order[i]!);
+      } else if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+    if (!range || a < 0) pickAnchor.current = id;
+  };
+  const onDragTile = (img: Img, e: React.DragEvent, thumb: HTMLImageElement | null) => {
+    const ids = picked.has(img.id) ? pickedInOrder() : [img.id];
+    dragIds.current = ids;
+    // Firefox won't start a drag without data.
+    e.dataTransfer.setData('text/plain', ids.length === 1 ? img.filename : `${ids.length} photos`);
+    e.dataTransfer.effectAllowed = 'copy';
+    dragGhost(e, thumb, ids.length);
+    // Changing the page during dragstart can cancel the drag in Chrome: show the drop area a moment later.
+    setTimeout(() => { if (dragIds.current === ids) setDragCount(ids.length); }, 0);
   };
 
   // Keep the viewer on a real frame when the set under it shrinks (a delete).
@@ -849,7 +1039,7 @@ export default function Gallery({
         e.preventDefault();
         if (e.repeat) return;
         const img = viewerList[openIndex];
-        if (img) toggleFinal(img.id);
+        if (img) toggleFinalPhotoRef.current(img.id);
       }
     };
     // Browsers press a focused button on Space's release; cancel that too.
@@ -859,7 +1049,7 @@ export default function Gallery({
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); };
-  }, [openIndex, viewerList, toggle, toggleFinal, viewOnly, finalsOn]);
+  }, [openIndex, viewerList, toggle, viewOnly, finalsOn]);
 
   if (!data) {
     return (
@@ -1257,25 +1447,18 @@ export default function Gallery({
         )}
         {finalsOn && (
           <div className="final-wrap">
-            {/* The shared bucket: drop a tile on it, or use Final on a photo. */}
+            {/* The shared bucket. While a tile is dragged, the whole sidebar becomes its drop area. */}
             <button
-              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}${dragging ? ' drop-ready' : ''}${dropOver ? ' drop-over' : ''}`}
-              title="One list for everyone on this project. Drag photos here, or choose Final on a photo."
+              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}`}
+              aria-label={`Final selects, ${finalCount}`}
               onClick={() => { setFilter({ kind: 'final' }); setAgency(null); setMode('browse'); }}
-              onDragOver={(e) => { if (dragId.current) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dropOver) setDropOver(true); } }}
-              onDragLeave={() => setDropOver(false)}
-              onDrop={(e) => {
-                e.preventDefault();
-                const id = dragId.current;
-                onDragPhoto(null);
-                if (id) dropFinal(id);
-              }}
             >
               <span className="final-dot" aria-hidden="true" />
               <span className="side-name">Final selects</span>
               <span className="meta">{finalCount}</span>
             </button>
-            {finalCount === 0 && <p className="meta final-hint">{dragging ? 'Drop here to add' : 'Drag photos here, or choose Final on a photo'}</p>}
+            <p className="meta final-hint">♥ = your picks · Final = the agreed list</p>
+            <p className="meta final-hint hint-keys">Drag photos here · ⌘- or shift-click to pick several</p>
           </div>
         )}
         <label>Show</label>
@@ -1579,6 +1762,7 @@ export default function Gallery({
                 const first = window.confirm(
                   `Reset "${data.project.name}"?\n\n` +
                   `• ${picks} ${picks === 1 ? 'select' : 'selects'} will be cleared, including yours\n` +
+                  `• Final selects (${images.filter((i) => i.final).length}) will be emptied\n` +
                   `• ${others} ${others === 1 ? 'reviewer' : 'reviewers'} will be removed (you stay), with their notes\n\n` +
                   `Photos, albums, your notes, client links and settings are kept. This cannot be undone.`,
                 );
@@ -1722,6 +1906,26 @@ export default function Gallery({
                 : 'Nothing selected yet.'}
           </p>
         )}
+        {mode === 'browse' && finalsOn && (filter.kind === 'mine' || filter.kind === 'reviewer' || filter.kind === 'any') && visible.length > 0 && (() => {
+          const tiles = casting ? tilesFor(visible) : visible;
+          const out = tiles.filter((t) => !t.final);
+          const whose = filter.kind === 'mine' ? 'my selects'
+            : filter.kind === 'reviewer' ? `${reviewers.find((r) => r.id === filter.id)?.name ?? 'their'}'s selects` : 'all selects';
+          return (
+            <div className="final-all-row">
+              {out.length > 0 ? (
+                <button className="final-all" onClick={() => addFinals(out.map((t) => t.id))}>
+                  <span className="final-dot" aria-hidden="true" />
+                  {out.length === tiles.length
+                    ? `Add ${whose} (${out.length}) to Final selects`
+                    : `Add the ${out.length} of ${whose} not in Final selects yet`}
+                </button>
+              ) : (
+                <span className="meta"><span className="final-dot" aria-hidden="true" />All of {whose} ({tiles.length}) are in Final selects</span>
+              )}
+            </div>
+          );
+        })()}
         {mode === 'browse' && curated && curated.sections.map((sec, n) => {
           const ids = new Set(sec.ids);
           const list = tilesFor(visible.filter((img) => ids.has(img.id)));
@@ -1757,7 +1961,7 @@ export default function Gallery({
         {mode === 'browse' && casting && !curated && (() => {
           const list = tilesFor(visible);
           const boards = agencyAlbums === null ? [] : [...agencyAlbums];
-          const picked = list.filter((x) => x.mine).length;
+          const mineHere = list.filter((x) => x.mine).length;
           return (
             <section>
               {GROUPS.some((g) => whoCount(g.key) > 0) && (
@@ -1782,7 +1986,7 @@ export default function Gallery({
                 </h3>
                 <span className="meta">
                   {list.length} {list.length === 1 ? 'person' : 'people'}
-                  {picked > 0 && ` · ${picked} selected`}
+                  {mineHere > 0 && ` · ${mineHere} selected`}
                 </span>
                 {agency !== null ? (
                   <span className="section-actions">
@@ -1823,7 +2027,10 @@ export default function Gallery({
                 }}
                 onToggle={viewOnly ? undefined : toggleTile}
                 onFinal={finalsOn ? toggleFinalTile : undefined}
-                onDragPhoto={onDragPhoto}
+                onDragTile={finalsOn ? onDragTile : undefined}
+                onDragEnd={endDrag}
+                picked={finalsOn ? picked : undefined}
+                onPick={finalsOn ? onPick : undefined}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={false}
                 caption={(img) => ({
@@ -1886,14 +2093,14 @@ export default function Gallery({
           const photos = byAlbum.get(i) ?? [];
           if (photos.length === 0 && (filter.kind !== 'all' || (casting && query.trim()))) return null;
           const list = tilesFor(photos);
-          const picked = list.filter((x) => x.mine).length;
+          const mineHere = list.filter((x) => x.mine).length;
           return (
             <section key={album.id} ref={(el) => { sectionRefs.current[i] = el; }}>
               <header className="section-head">
                 <h3>{album.name}</h3>
                 <span className="meta">
                   {list.length} {casting ? (list.length === 1 ? 'person' : 'people') : list.length === 1 ? 'image' : 'images'}
-                  {picked > 0 && ` · ${picked} selected`}
+                  {mineHere > 0 && ` · ${mineHere} selected`}
                 </span>
                 {admin && (
                   <span className="section-actions">
@@ -1920,8 +2127,11 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={viewOnly ? undefined : casting ? toggleTile : toggle}
-                onFinal={finalsOn ? (casting ? toggleFinalTile : toggleFinal) : undefined}
-                onDragPhoto={onDragPhoto}
+                onFinal={finalsOn ? toggleFinalTile : undefined}
+                onDragTile={finalsOn ? onDragTile : undefined}
+                onDragEnd={endDrag}
+                picked={finalsOn ? picked : undefined}
+                onPick={finalsOn ? onPick : undefined}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={admin && filter.kind === 'dup'}
                 caption={casting ? (img) => ({ title: talentName(img) }) : undefined}
@@ -1933,6 +2143,59 @@ export default function Gallery({
           );
         })}
       </main>
+
+      {dragCount > 0 && (
+        // While dragging, the whole sidebar is the drop area: big, always in the same place, never under the tile you picked up.
+        <div
+          className={`final-drop${dropOver ? ' over' : ''}`}
+          onDragEnter={(e) => { if (dragIds.current) { e.preventDefault(); setDropOver(true); } }}
+          onDragOver={(e) => { if (dragIds.current) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; setDropOver(true); } }}
+          onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropOver(false); }}
+          onDrop={(e) => {
+            e.preventDefault();
+            const ids = dragIds.current;
+            endDrag();
+            if (!ids) return;
+            addFinals(ids);
+            setPicked(new Set());
+          }}
+        >
+          <div className="final-drop-box">
+            <svg viewBox="0 0 16 16" width="28" height="28" aria-hidden="true">
+              <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+            <strong>{dropOver ? 'Release' : 'Drop here'}</strong>
+            <span>to add {dragCount === 1 ? (casting ? 'them' : 'this photo') : `${dragCount} ${casting ? 'tiles' : 'photos'}`} to Final selects</span>
+          </div>
+        </div>
+      )}
+
+      {(finalToast || (picked.size > 0 && mode === 'browse')) && (
+        <div className={`float-stack${dl ? ' above-dl' : ''}`}>
+          {finalToast && (
+            <div className="final-toast" role="status" key={finalToast.key}>
+              <span>{finalToast.text}</span>
+              {finalToast.undo && (
+                <button className="text-btn" onClick={() => { const u = finalToast.undo; setFinalToast(null); u?.(); }}>Undo</button>
+              )}
+            </div>
+          )}
+          {picked.size > 0 && mode === 'browse' && (
+            <div className="pick-bar" role="toolbar" aria-label="Picked photos">
+              <span><strong>{picked.size}</strong> picked · drag them to Final selects, or</span>
+              <button className="pick-add" onClick={() => { addFinals(pickedInOrder()); setPicked(new Set()); }}>
+                Add to Final selects
+              </button>
+              {[...picked].some((id) => (casting ? tilesFor(visible) : visible).find((t) => t.id === id)?.final) && (
+                <button className="text-btn" onClick={() => { removeFinals(pickedInOrder()); setPicked(new Set()); }}>
+                  Take out
+                </button>
+              )}
+              <button className="text-btn" onClick={() => setPicked(new Set())} title="Esc">Clear</button>
+            </div>
+          )}
+        </div>
+      )}
 
       {dl && (
         <div className="dl-toast" role="status">
@@ -1961,7 +2224,7 @@ export default function Gallery({
           onIndex={setOpenIndex}
           onClose={closeViewer}
           onToggle={viewOnly ? undefined : toggle}
-          onFinal={finalsOn ? toggleFinal : undefined}
+          onFinal={finalsOn ? toggleFinalPhoto : undefined}
           onDelete={admin ? deleteImage : undefined}
           // With no cover chosen, the first frame of the shoot stands in.
           coverId={data.project.coverImageId ?? images[0]?.id ?? null}

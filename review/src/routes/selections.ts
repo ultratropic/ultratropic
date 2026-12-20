@@ -2,6 +2,7 @@ import { Hono } from 'hono';
 import { ulid } from '../lib/ids';
 import { owner } from '../lib/owner';
 import { buildGallery } from '../lib/gallery';
+import { listFinals, parseFinalsBody, setFinals } from '../lib/finals';
 import { listNotes, listProjectNotes, addNote, noteImage, resolveNote, deleteNote } from '../lib/notes';
 import { INTERNAL_OWNER } from '../types';
 import type { Env, Vars } from '../types';
@@ -151,30 +152,24 @@ sel.delete('/projects/:pid/selections/:imageId', async (c) => {
   return c.json({ selected: false, count: count?.n ?? 0 });
 });
 
-// ---- final selects (owner): the same shared list reviewers build ----
+// ---- final selects (owner): the same shared list reviewers build; the owner may take out anything ----
 
-async function setFinal(c: Ctx, on: boolean) {
-  const projectId = c.req.param('pid')!;
-  const imageId = c.req.param('imageId')!;
+sel.get('/projects/:pid/finals', async (c) => {
+  const projectId = c.req.param('pid');
   const reviewerId = await adminReviewer(c, projectId);
   if (!reviewerId) return c.json({ error: 'project not found' }, 404);
-  const image = await c.env.DB.prepare(`SELECT id FROM images WHERE id = ? AND project_id = ?`)
-    .bind(imageId, projectId)
-    .first();
-  if (!image) return c.json({ error: 'image not in project' }, 404);
-  if (on) {
-    await c.env.DB.prepare(
-      `INSERT OR IGNORE INTO finals (image_id, project_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
-    )
-      .bind(imageId, projectId, reviewerId, Date.now())
-      .run();
-  } else {
-    await c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ? AND project_id = ?`).bind(imageId, projectId).run();
-  }
-  return c.json({ final: on });
-}
-sel.put('/projects/:pid/finals/:imageId', (c) => setFinal(c, true));
-sel.delete('/projects/:pid/finals/:imageId', (c) => setFinal(c, false));
+  return c.json({ finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true }) });
+});
+
+sel.post('/projects/:pid/finals', async (c) => {
+  const projectId = c.req.param('pid');
+  const reviewerId = await adminReviewer(c, projectId);
+  if (!reviewerId) return c.json({ error: 'project not found' }, 404);
+  const body = parseFinalsBody(await c.req.json().catch(() => null));
+  if (!body) return c.json({ error: 'bad request' }, 400);
+  await setFinals(c.env, { projectId, reviewerId, ids: body.ids, final: body.final, anyAdder: true });
+  return c.json({ finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true, ids: body.ids }) });
+});
 
 // ---- retouch notes (owner) ----
 
