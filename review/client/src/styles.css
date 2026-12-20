@@ -7,6 +7,9 @@
   /* "Selected": a deep, muted crimson — reads clearly on a photo edge and as a
      fill behind white, without the neon of a pure red. */
   --select: #a8343c;
+  /* The Select button: dark orange until picked, then the heart's red. */
+  --pick: #c2410c;
+  --pick-hover: #a8380a;
   /* Final selects: a deep green, the same weight as the crimson. */
   --final: #1f8a4c;
   /* Always light: white background and dark text, whatever the device's setting. */
@@ -862,9 +865,9 @@ button.side-sub.side-toggle { font-size: 11px; padding: 6px 0; }
 .viewer-picks { align-items: center; gap: 14px; }
 .viewer-picks .heart.big {
   min-width: 150px; justify-content: center; padding: 12px 26px;
-  font-size: 16px; font-weight: 500; background: var(--fg); border-color: var(--fg); color: #fff;
+  font-size: 16px; font-weight: 500; background: var(--pick); border-color: var(--pick); color: #fff;
 }
-.viewer-picks .heart.big:hover { background: #333; border-color: #333; }
+.viewer-picks .heart.big:hover { background: var(--pick-hover); border-color: var(--pick-hover); }
 .viewer-picks .heart.big.on, .viewer-picks .heart.big.on:hover { background: var(--select); border-color: var(--select); }
 .picks-sep { width: 1px; height: 28px; background: var(--line); }
 .final-btn.big.quiet {
