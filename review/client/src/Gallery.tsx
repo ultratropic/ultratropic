@@ -1020,13 +1020,13 @@ export default function Gallery({
     return () => window.removeEventListener('scroll', onScroll);
   }, [data]);
 
-  // Space / F toggle the frame on screen, so a pass never needs the mouse.
+  // Space selects the frame on screen, F puts it in Final selects: a pass never needs the mouse.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (openIndex === null || viewOnly) return;
       // Typing a note: those keys are letters, not shortcuts.
       if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
-      if (e.key === ' ' || e.key.toLowerCase() === 'f') {
+      if (e.key === ' ') {
         // Never also press whatever button has focus (a gallery button behind
         // the viewer, or the viewer's own Select, which would undo the toggle).
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
@@ -1034,7 +1034,7 @@ export default function Gallery({
         if (e.repeat) return; // holding the key mustn't flicker the select
         const img = viewerList[openIndex];
         if (img) void toggle(img.id);
-      } else if (e.key.toLowerCase() === 'g' && !e.metaKey && !e.ctrlKey && !e.altKey && finalsOn) {
+      } else if (e.key.toLowerCase() === 'f' && !e.metaKey && !e.ctrlKey && !e.altKey && finalsOn) {
         if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
         e.preventDefault();
         if (e.repeat) return;
