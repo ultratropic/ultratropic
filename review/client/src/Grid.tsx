@@ -78,35 +78,51 @@ function layout(images: Img[], containerWidth: number, caption = 0, target = TAR
   return { rows, total: top };
 }
 
+/** Who picked a frame, for the initials beside its heart. */
+export interface Picker { name: string; initials: string; me: boolean }
+
+/** "Matthew Ellenberger" → ME, "Matthew" → M. */
+export function initialsOf(name: string): string {
+  const words = name.trim().split(/\s+/).filter(Boolean);
+  if (!words.length) return '?';
+  const first = [...words[0]!][0] ?? '';
+  const last = words.length > 1 ? [...words[words.length - 1]!][0] ?? '' : '';
+  return (first + last).toUpperCase();
+}
+
 /**
- * One heart per person who picked the frame, overlapped like a stack of avatars,
- * up to three; past three the number sits beside the stack. The badge colour
- * says whether one of them is you: crimson if so, dark if it's only others.
- * Shown whenever anyone has picked the frame, so a scan of the grid reads
- * consensus without hovering.
+ * One heart: red if you picked the frame, dark if only others did. When
+ * anyone else picked it, their initials sit beside it in small circles (yours
+ * in red), up to three, then "+N" — so a scan of the grid says who, not just how many.
  */
-function HeartBadge({ img, onToggle }: { img: Img; onToggle: (id: string) => void }) {
+function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: string) => void; pickers: Picker[] }) {
   const n = img.selects ?? 0;
+  const names = pickers.map((p) => (p.me ? 'You' : p.name)).join(', ');
   const label = img.mine
-    ? `Deselect ${img.filename} (${n} ${n === 1 ? 'select' : 'selects'})`
-    : `Select ${img.filename}${n ? ` (${n} ${n === 1 ? 'select' : 'selects'})` : ''}`;
+    ? `Deselect ${img.filename}${names ? ` (selected by ${names})` : ''}`
+    : `Select ${img.filename}${names ? ` (selected by ${names})` : ''}`;
+  const showWho = pickers.some((p) => !p.me);
+  const shown = pickers.slice(0, 3);
   return (
-    <button
-      className={`heart${img.mine ? ' on' : ''}${n > 0 ? ' picked' : ''}`}
-      aria-pressed={!!img.mine}
-      aria-label={label}
-      title={n ? `${n} ${n === 1 ? 'select' : 'selects'}` : undefined}
-      onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
-    >
-      {n === 0 ? (
-        '♡'
-      ) : (
-        <span className="stack" aria-hidden="true">
-          {Array.from({ length: Math.min(n, 3) }, (_, i) => <span key={i}>♥</span>)}
+    <span className="tile-picks">
+      {showWho && (
+        <span className="who-dots" title={`Selected by ${names}`} aria-hidden="true">
+          {shown.map((p, i) => (
+            <span key={`${i}-${p.name}`} className={`who-dot${p.me ? ' me' : ''}`}>{p.initials}</span>
+          ))}
+          {pickers.length > 3 && <span className="who-dot more">+{pickers.length - 3}</span>}
         </span>
       )}
-      {n > 3 && <span className="count">{n}</span>}
-    </button>
+      <button
+        className={`heart${img.mine ? ' on' : ''}${n > 0 ? ' picked' : ''}`}
+        aria-pressed={!!img.mine}
+        aria-label={label}
+        title={names ? `Selected by ${names}` : 'Select'}
+        onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
+      >
+        {n > 0 ? '\u2665\uFE0E' : '\u2661\uFE0E'}
+      </button>
+    </span>
   );
 }
 
@@ -121,6 +137,7 @@ export default function Grid({
   onDragEnd,
   picked,
   onPick,
+  pickersOf,
   showNames = false,
   caption,
   rowHeight = TARGET_ROW_HEIGHT,
@@ -143,6 +160,8 @@ export default function Grid({
   picked?: Set<string>;
   /** ⌘/Ctrl-click toggles one; shift-click picks the run from the last one. */
   onPick?: (id: string, range: boolean) => void;
+  /** Who picked a tile, you first; asked only for tiles on screen. */
+  pickersOf?: (img: Img) => Picker[];
   /** Filenames on the tiles — what tells two near-identical frames apart. */
   showNames?: boolean;
   /** One line under each photo (casting: name · agency). */
@@ -317,7 +336,7 @@ export default function Grid({
                 </span>
               )}
               {onToggle && (
-                <HeartBadge img={img} onToggle={onToggle} />
+                <HeartBadge img={img} onToggle={onToggle} pickers={pickersOf?.(img) ?? []} />
               )}
             </div>
             {caption && (() => {

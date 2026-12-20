@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from './api';
-import Grid, { type Img } from './Grid';
+import Grid, { initialsOf, type Img, type Picker } from './Grid';
 import Viewer from './Viewer';
 import type { Note, NotesApi } from './NotesPanel';
 import Uploader from './Uploader';
@@ -1063,6 +1063,14 @@ export default function Gallery({
   // In a casting a person's count is models picked, not photos.
   const picksOf = (rid: string) => (casting ? unitPicks.perReviewer[rid]?.length : selectedBy[rid]?.length) ?? 0;
   const reviewers = data.reviewers.map((r) => ({ ...r, count: picksOf(r.id) }));
+  /** Who picked a tile (in a casting, any photo of the person): you first, then in the order they joined. */
+  const pickerInfo = new Map(data.reviewers.map((r, i) => [r.id, { name: r.name, initials: initialsOf(r.name), me: r.isMe, order: r.isMe ? -1 : i }]));
+  const pickersOf = (img: Img): Picker[] => {
+    const members: Img[] = casting && peopleByKey ? peopleByKey.get(personKey(img as GalleryImg)) ?? [img] : [img];
+    const ids = new Set(members.flatMap((m) => pickersByImage.get(m.id) ?? []));
+    return [...ids].flatMap((id) => pickerInfo.get(id) ?? []).sort((x, y) => x.order - y.order)
+      .map(({ name, initials, me }) => ({ name, initials, me }));
+  };
   const people = reviewers.filter((r) => r.count > 0);
   // The counts follow Men / Women / Kids, so "My selects 12" is what shows.
   const mineCount = countUnits(images.filter((i) => i.mine && inWho(i)));
@@ -1943,6 +1951,7 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={casting ? toggleTile : toggle}
+                pickersOf={pickersOf}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={false}
                 rowHeight={340}
@@ -2026,6 +2035,7 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={viewOnly ? undefined : toggleTile}
+                pickersOf={pickersOf}
                 onFinal={finalsOn ? toggleFinalTile : undefined}
                 onDragTile={finalsOn ? onDragTile : undefined}
                 onDragEnd={endDrag}
@@ -2127,6 +2137,7 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={viewOnly ? undefined : casting ? toggleTile : toggle}
+                pickersOf={pickersOf}
                 onFinal={finalsOn ? toggleFinalTile : undefined}
                 onDragTile={finalsOn ? onDragTile : undefined}
                 onDragEnd={endDrag}
