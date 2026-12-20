@@ -1,7 +1,6 @@
 import { Hono } from 'hono';
 import { slugify } from '../lib/ids';
 import { rawMatch, talentGroupName, talentLabel } from '../../shared/names';
-import { selectedByEveryone } from '../../shared/everyone';
 import { listProjectNotes, notesLine } from '../lib/notes';
 import type { Env, Vars } from '../types';
 
@@ -28,11 +27,10 @@ function localTime(ms: number | null): string {
 }
 
 /**
- * GET /projects/:pid/export?format=csv|txt&reviewer=all|<id>&album=<id>&min=<n>
+ * GET /projects/:pid/export?format=csv|txt&reviewer=all|<id>&album=<id>&finals=1
  *
  * reviewer=all exports the union of all selects; an id exports one
- * person's. min=2 keeps only frames at least that many people picked;
- * everyone=1 keeps frames every active reviewer picked (shared/everyone.ts).
+ * person's. finals=1 exports the project's shared Final selects instead.
  * Rows follow gallery order: album, then frame.
  */
 exp.get('/projects/:pid/export', async (c) => {
@@ -40,15 +38,15 @@ exp.get('/projects/:pid/export', async (c) => {
   const format = c.req.query('format') === 'txt' ? 'txt' : 'csv';
   const reviewerParam = c.req.query('reviewer') ?? 'all';
   const albumParam = c.req.query('album') ?? null;
-  const minPickers = Math.max(1, Number.parseInt(c.req.query('min') ?? '1', 10) || 1);
-  const everyoneOnly = c.req.query('everyone') === '1';
+  /** finals=1: the project's shared Final selects, whoever added them. */
+  const finalsOnly = c.req.query('finals') === '1';
 
   const project = await c.env.DB.prepare(`SELECT id, name, kind FROM projects WHERE id = ?`)
     .bind(projectId)
     .first<{ id: string; name: string; kind: string }>();
   if (!project) return c.json({ error: 'project not found' }, 404);
 
-  const [albums, images, selections, reviewers] = await Promise.all([
+  const [albums, images, selections, reviewers, finals] = await Promise.all([
     c.env.DB.prepare(`SELECT id, name, seq FROM albums WHERE project_id = ? ORDER BY seq`)
       .bind(projectId)
       .all<{ id: string; name: string; seq: number }>(),
@@ -71,6 +69,9 @@ exp.get('/projects/:pid/export', async (c) => {
     c.env.DB.prepare(`SELECT id, display_name FROM reviewers WHERE project_id = ?`)
       .bind(projectId)
       .all<{ id: string; display_name: string }>(),
+    c.env.DB.prepare(`SELECT image_id FROM finals WHERE project_id = ?`)
+      .bind(projectId)
+      .all<{ image_id: string }>(),
   ]);
 
   const reviewerName = new Map(reviewers.results.map((r) => [r.id, r.display_name]));
@@ -107,23 +108,22 @@ exp.get('/projects/:pid/export', async (c) => {
     if (!list.includes(s.reviewer_id)) list.push(s.reviewer_id);
   }
 
-  const picksByReviewer: Record<string, string[]> = {};
-  for (const [u, who] of pickers) for (const rid of who) (picksByReviewer[rid] ??= []).push(u);
-  const everyone = everyoneOnly ? selectedByEveryone(picksByReviewer, new Set(unitById.values()).size).ids : null;
+
+  // Finals are by unit too: a casting person is in the finals if any of their photos is.
+  const finalUnits = new Set(finals.results.map((f) => unitById.get(f.image_id)).filter((u): u is string => !!u));
 
   const chosen = images.results.filter((img) => {
     if (albumParam && img.album_id !== albumParam) return false;
     const u = unitById.get(img.id)!;
-    if (everyone && !everyone.has(u)) return false;
+    if (finalsOnly) return finalUnits.has(u);
     const who = pickers.get(u);
-    if (!who || who.length < minPickers) return false;
+    if (!who) return false;
     return reviewerParam === 'all' || who.includes(reviewerParam);
   });
 
-  const who = reviewerParam === 'all' ? 'all' : slugify(reviewerName.get(reviewerParam)!);
+  const who = finalsOnly ? 'final' : reviewerParam === 'all' ? 'all' : slugify(reviewerName.get(reviewerParam)!);
   const where = albumParam ? `-${slugify(albumName.get(albumParam)!)}` : '';
-  const atLeast = everyoneOnly ? '-everyone' : minPickers > 1 ? `-${minPickers}plus` : '';
-  const filename = `${slugify(project.name)}-selects-${who}${atLeast}${where}.${format}`;
+  const filename = `${slugify(project.name)}-selects-${who}${where}.${format}`;
 
   // Retouch notes per frame, appended to the CSV as one readable column.
   const notesBy = new Map<string, Parameters<typeof notesLine>[0]>();
@@ -173,13 +173,12 @@ exp.get('/projects/:pid/export', async (c) => {
       (byRaw.get(key) ?? byRaw.set(key, []).get(key)!).push(img.original_filename);
     }
 
-    // project and view (which selection this is: "All", "2+", "Everyone", or a
-    // person) let the Capture One script name its albums without guessing from
-    // the file name. They go last so older readers of the first columns still work.
-    const view = everyoneOnly ? 'Everyone'
-      : minPickers > 1 ? `${minPickers}+`
-        : reviewerParam === 'all' ? 'All'
-          : safeName(reviewerName.get(reviewerParam)!);
+    // project and view (which selection this is: "Final", "All", or a person)
+    // let the Capture One script name its albums without guessing from the file
+    // name. They go last so older readers of the first columns still work.
+    const view = finalsOnly ? 'Final'
+      : reviewerParam === 'all' ? 'All'
+        : safeName(reviewerName.get(reviewerParam)!);
     const viewWithAlbum = albumParam ? `${view} (${albumName.get(albumParam)})` : view;
     const lines = ['filename,raw_match,album,select_count,selected_by,capture_time,note,project,view,retouch_notes'];
     for (const img of chosen) {

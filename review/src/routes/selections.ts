@@ -151,6 +151,31 @@ sel.delete('/projects/:pid/selections/:imageId', async (c) => {
   return c.json({ selected: false, count: count?.n ?? 0 });
 });
 
+// ---- final selects (owner): the same shared list reviewers build ----
+
+async function setFinal(c: Ctx, on: boolean) {
+  const projectId = c.req.param('pid')!;
+  const imageId = c.req.param('imageId')!;
+  const reviewerId = await adminReviewer(c, projectId);
+  if (!reviewerId) return c.json({ error: 'project not found' }, 404);
+  const image = await c.env.DB.prepare(`SELECT id FROM images WHERE id = ? AND project_id = ?`)
+    .bind(imageId, projectId)
+    .first();
+  if (!image) return c.json({ error: 'image not in project' }, 404);
+  if (on) {
+    await c.env.DB.prepare(
+      `INSERT OR IGNORE INTO finals (image_id, project_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
+    )
+      .bind(imageId, projectId, reviewerId, Date.now())
+      .run();
+  } else {
+    await c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ? AND project_id = ?`).bind(imageId, projectId).run();
+  }
+  return c.json({ final: on });
+}
+sel.put('/projects/:pid/finals/:imageId', (c) => setFinal(c, true));
+sel.delete('/projects/:pid/finals/:imageId', (c) => setFinal(c, false));
+
 // ---- retouch notes (owner) ----
 
 /** Every note in the project at once: what the retouch sheet is built from. */

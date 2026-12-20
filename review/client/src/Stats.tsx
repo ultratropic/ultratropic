@@ -14,8 +14,7 @@ function ago(ms?: number): string {
 
 /**
  * Plain counts, no score, in the gallery's own units (photos in a shoot, models
- * in a casting) and with its own "Everyone" rule, so a number here always
- * matches the filter of the same name.
+ * in a casting), so a number here always matches the sidebar.
  */
 export default function Stats({
   albums,
@@ -23,7 +22,7 @@ export default function Stats({
   reviewers,
   unitOf,
   pickersOf,
-  everyoneUnits,
+  finalUnits,
   casting = false,
   onHide,
   onRemove,
@@ -34,8 +33,8 @@ export default function Stats({
   /** What a select counts toward: the photo, or the model it's of. */
   unitOf: (img: Img) => string;
   pickersOf: (unit: string) => Set<string> | undefined;
-  /** Units every active reviewer picked (the Everyone filter). */
-  everyoneUnits: Set<string>;
+  /** Units in the shared Final selects. */
+  finalUnits: Set<string>;
   casting?: boolean;
   onHide: (id: string, hidden: boolean) => void;
   onRemove: (r: Reviewer) => void;
@@ -49,12 +48,11 @@ export default function Stats({
       name: a.name,
       total: units.length,
       selected: units.filter((u) => n(u) > 0).length,
-      twoPlus: units.filter((u) => n(u) >= 2).length,
-      all: units.filter((u) => everyoneUnits.has(u)).length,
+      final: units.filter((u) => finalUnits.has(u)).length,
       per: active.map((r) => units.filter((u) => pickersOf(u)?.has(r.id)).length),
     };
   });
-  const sum = (k: 'total' | 'selected' | 'twoPlus' | 'all') => rows.reduce((n, r) => n + r[k], 0);
+  const sum = (k: 'total' | 'selected' | 'final') => rows.reduce((n, r) => n + r[k], 0);
 
   return (
     <div style={{ maxWidth: 1000 }}>
@@ -102,8 +100,7 @@ export default function Stats({
               <th>Album</th>
               <th className="num">{casting ? 'People' : 'Images'}</th>
               <th className="num">Selected</th>
-              <th className="num" title="Picked by at least two people">2+</th>
-              <th className="num" title="Picked by every active reviewer, as in the Everyone filter">Everyone</th>
+              <th className="num" title="In Final selects">Final</th>
               {active.map((r) => <th key={r.id} className="num">{r.name}</th>)}
             </tr>
           </thead>
@@ -113,8 +110,7 @@ export default function Stats({
                 <td>{r.name}</td>
                 <td className="num">{r.total}</td>
                 <td className="num">{r.selected || '—'}</td>
-                <td className="num">{r.twoPlus || '—'}</td>
-                <td className="num">{r.all || '—'}</td>
+                <td className="num">{r.final || '—'}</td>
                 {r.per.map((n, i) => <td key={i} className="num">{n || '—'}</td>)}
               </tr>
             ))}
@@ -122,8 +118,7 @@ export default function Stats({
               <td>Total</td>
               <td className="num">{sum('total')}</td>
               <td className="num">{sum('selected')}</td>
-              <td className="num">{sum('twoPlus')}</td>
-              <td className="num">{sum('all')}</td>
+              <td className="num">{sum('final')}</td>
               {active.map((r) => <td key={r.id} className="num">{r.count}</td>)}
             </tr>
           </tbody>

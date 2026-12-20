@@ -35,7 +35,7 @@ export async function buildGallery(env: Env, o: Options) {
     }>();
   if (!project) return null;
 
-  const [albumsRes, imagesRes, selectionsRes, reviewersRes, notesRes] = await Promise.all([
+  const [albumsRes, imagesRes, selectionsRes, reviewersRes, notesRes, finalsRes] = await Promise.all([
     env.DB.prepare(
       `SELECT id, name, slug, share_token, password_hash IS NOT NULL AS has_password
          FROM albums WHERE project_id = ? ORDER BY seq`,
@@ -69,6 +69,9 @@ export async function buildGallery(env: Env, o: Options) {
     )
       .bind(o.projectId)
       .all<{ image_id: string; reviewer_id: string; resolved_at: number | null }>(),
+    env.DB.prepare(`SELECT image_id FROM finals WHERE project_id = ? ORDER BY created_at`)
+      .bind(o.projectId)
+      .all<{ image_id: string }>(),
   ]);
 
   const allowed = o.albumIds ? new Set(o.albumIds) : null;
@@ -163,6 +166,8 @@ export async function buildGallery(env: Env, o: Options) {
       }))
       .filter((r) => r.isMe || r.count > 0 || o.admin),
     selectionsByReviewer,
+    // Final selects: one shared list. A curated link is a clean page of your own picks, so none there.
+    finals: curated ? [] : finalsRes.results.map((f) => f.image_id).filter((id) => visibleIds.has(id)),
     videos,
     fields: ['id', 'filename', 'thumb', 'preview', 'w', 'h', 'album', 'selects', 'mine', 'dup', 'name', 'link', 'info', 'notes', 'notesOpen', 'group'],
     rows: images.map((i) => [

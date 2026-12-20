@@ -46,6 +46,7 @@ admin.get('/projects', async (c) => {
             (SELECT COUNT(*) FROM images    i WHERE i.project_id = p.id) AS image_count,
             (SELECT COUNT(*) FROM reviewers r WHERE r.project_id = p.id) AS reviewer_count,
             (SELECT COUNT(DISTINCT s.image_id) FROM selections s WHERE s.project_id = p.id) AS selected_count,
+            (SELECT COUNT(*) FROM finals f WHERE f.project_id = p.id) AS final_count,
             -- The chosen cover if it still exists, else the first frame of the shoot.
             COALESCE(
               (SELECT ci.thumb_key FROM images ci WHERE ci.id = p.cover_image_id AND ci.project_id = p.id),
@@ -169,6 +170,7 @@ admin.delete('/projects/:id', async (c) => {
 
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE project_id = ?`).bind(projectId),
+    c.env.DB.prepare(`DELETE FROM finals     WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM notes      WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM images     WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM view_links WHERE project_id = ?`).bind(projectId),
@@ -198,6 +200,8 @@ admin.delete('/reviewers/:id', async (c) => {
     .first<{ n: number }>();
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE reviewer_id = ?`).bind(r.id),
+    // Finals are shared: what they added stays in the list.
+    c.env.DB.prepare(`UPDATE finals SET added_by = NULL WHERE added_by = ?`).bind(r.id),
     // Their notes go, and so do replies others wrote under them.
     c.env.DB.prepare(`DELETE FROM notes WHERE parent_id IN (SELECT id FROM notes WHERE reviewer_id = ?)`).bind(r.id),
     c.env.DB.prepare(`DELETE FROM notes WHERE reviewer_id = ?`).bind(r.id),
@@ -231,6 +235,7 @@ admin.post('/projects/:pid/reset', async (c) => {
   ]);
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE project_id = ?`).bind(projectId),
+    c.env.DB.prepare(`DELETE FROM finals WHERE project_id = ?`).bind(projectId),
     // Notes from the reviewers being removed go with them; the owner's stay.
     c.env.DB.prepare(
       `DELETE FROM notes WHERE project_id = ?1 AND (reviewer_id IN (SELECT id FROM reviewers WHERE project_id = ?1 AND user_id IS NULL)
@@ -391,6 +396,7 @@ admin.delete('/images/:id', async (c) => {
   await c.env.BUCKET.delete([img.thumb_key, img.preview_key]);
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE image_id = ?`).bind(img.id),
+    c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ?`).bind(img.id),
     c.env.DB.prepare(`DELETE FROM notes WHERE image_id = ?`).bind(img.id),
     c.env.DB.prepare(`DELETE FROM images WHERE id = ?`).bind(img.id),
     c.env.DB.prepare(`UPDATE projects SET cover_image_id = NULL WHERE cover_image_id = ?`).bind(img.id),
@@ -420,6 +426,7 @@ admin.delete('/albums/:id', async (c) => {
     c.env.DB.prepare(
       `DELETE FROM selections WHERE image_id IN (SELECT id FROM images WHERE album_id = ?)`,
     ).bind(albumId),
+    c.env.DB.prepare(`DELETE FROM finals WHERE image_id IN (SELECT id FROM images WHERE album_id = ?)`).bind(albumId),
     c.env.DB.prepare(
       `UPDATE projects SET cover_image_id = NULL
         WHERE cover_image_id IN (SELECT id FROM images WHERE album_id = ?)`,

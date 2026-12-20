@@ -18,6 +18,8 @@ export interface Img {
   /** Retouch notes on this frame: all, and still open. */
   notes?: number;
   notesOpen?: number;
+  /** In the project's shared Final selects. */
+  final?: boolean;
 }
 
 interface Row {
@@ -112,6 +114,8 @@ export default function Grid({
   onToggle,
   onDelete,
   onDownload,
+  onFinal,
+  onDragPhoto,
   showNames = false,
   caption,
   rowHeight = TARGET_ROW_HEIGHT,
@@ -125,6 +129,10 @@ export default function Grid({
   onDelete?: (img: Img) => void;
   /** Download this one frame; bottom-left on hover, where Delete isn't. */
   onDownload?: (img: Img) => void;
+  /** Add to or take out of Final selects; also makes tiles draggable onto the sidebar bucket. */
+  onFinal?: (id: string) => void;
+  /** A tile started (id) or stopped (null) being dragged. */
+  onDragPhoto?: (id: string | null) => void;
   /** Filenames on the tiles — what tells two near-identical frames apart. */
   showNames?: boolean;
   /** One line under each photo (casting: name · agency). */
@@ -204,7 +212,18 @@ export default function Grid({
         >
           {row.items.map(({ img, w, h }) => (
             <div key={img.id} style={{ width: w }}>
-            <div className={`tile${img.mine ? ' selected' : ''}`} style={{ width: w, height: h }}>
+            <div
+              className={`tile${img.mine ? ' selected' : ''}${img.final ? ' final' : ''}`}
+              style={{ width: w, height: h }}
+              draggable={!!onFinal}
+              onDragStart={onFinal ? (e) => {
+                // Firefox won't start a drag without data; the id itself travels through onDragPhoto.
+                e.dataTransfer.setData('text/plain', img.filename);
+                e.dataTransfer.effectAllowed = 'copy';
+                onDragPhoto?.(img.id);
+              } : undefined}
+              onDragEnd={onFinal ? () => onDragPhoto?.(null) : undefined}
+            >
               <button
                 onClick={() => onOpen(indexOf.get(img.id)!)}
                 title={img.filename}
@@ -220,6 +239,7 @@ export default function Grid({
                   decoding="async"
                   width={w}
                   height={h}
+                  draggable={false}
                   style={{ display: 'block', width: '100%', height: '100%', objectFit: 'cover' }}
                 />
               </button>
@@ -246,6 +266,21 @@ export default function Grid({
                   Delete
                 </button>
               )}
+              {(onFinal || (img.count ?? 1) > 1) && <span className="tile-tr">
+              {onFinal && (
+                <button
+                  className={`final-btn${img.final ? ' on' : ''}`}
+                  aria-pressed={!!img.final}
+                  aria-label={img.final ? `Take ${img.filename} out of Final selects` : `Add ${img.filename} to Final selects`}
+                  title={img.final ? 'In Final selects · click to take out' : 'Add to Final selects'}
+                  onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
+                >
+                  <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
+                    <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                  </svg>
+                  Final
+                </button>
+              )}
               {(img.count ?? 1) > 1 && (
                 <span className="count-badge" title={`${img.count} photos`}>
                   <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
@@ -255,6 +290,7 @@ export default function Grid({
                   {img.count}
                 </span>
               )}
+              </span>}
               {(img.notes ?? 0) > 0 && (
                 <span
                   className={`note-badge${img.notesOpen ? '' : ' done'}`}

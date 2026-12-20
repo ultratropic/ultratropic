@@ -93,6 +93,7 @@ export default function Viewer({
   onIndex,
   onClose,
   onToggle,
+  onFinal,
   onDelete,
   onSetCover,
   coverId,
@@ -112,6 +113,8 @@ export default function Viewer({
   onIndex: (i: number) => void;
   onClose: () => void;
   onToggle?: (id: string) => void;
+  /** Add to or take out of the project's shared Final selects. */
+  onFinal?: (id: string) => void;
   /** Owner only. */
   onDelete?: (id: string) => Promise<void>;
   /** Owner only: make this frame the project's cover on the project list. */
@@ -969,22 +972,39 @@ export default function Viewer({
             </button>
           )}
           <span className="meta hint-keys">
-            {notesOpen ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo · ' : 'Click the photo to pin a note · ') : ''}← → to move · {onToggle ? 'F or Space to select · ' : ''}+/− to zoom · Esc to close
+            {notesOpen ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo · ' : 'Click the photo to pin a note · ') : ''}← → to move · {onToggle ? 'F or Space to select · ' : ''}{onFinal ? 'G for final · ' : ''}+/− to zoom · Esc to close
           </span>
           <span className="meta hint-touch">
             {notesOpen ? (drawing ? 'Draw with one finger · two fingers to zoom and move' : 'Tap the photo to pin a note · pinch to zoom') : (onToggle ? 'Swipe · double-tap to select · pinch to zoom' : 'Swipe · pinch to zoom')}
           </span>
         </span>
-        {onToggle && !heartOnPhoto ? (
-          <button
-            className={`heart big${img.mine ? ' on' : ''}`}
-            aria-pressed={!!img.mine}
-            onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
-          >
-            {/* The red fill says it's selected; the word stays put. */}
-            {img.mine ? '♥' : '♡'} Select
-          </button>
-        ) : null}
+        {(onFinal || (onToggle && !heartOnPhoto)) && (
+          <span className="viewer-picks">
+            {onFinal && (
+              <button
+                className={`final-btn big${img.final ? ' on' : ''}`}
+                aria-pressed={!!img.final}
+                title={img.final ? 'In Final selects · click to take out' : 'Add to Final selects'}
+                onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
+              >
+                <svg viewBox="0 0 16 16" width="13" height="13" aria-hidden="true">
+                  <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+                Final
+              </button>
+            )}
+            {onToggle && !heartOnPhoto ? (
+              <button
+                className={`heart big${img.mine ? ' on' : ''}`}
+                aria-pressed={!!img.mine}
+                onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
+              >
+                {/* The red fill says it's selected; the word stays put. */}
+                {img.mine ? '♥' : '♡'} Select
+              </button>
+            ) : null}
+          </span>
+        )}
       </div>
     </div>
   );

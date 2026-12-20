@@ -361,6 +361,31 @@ export function reviewerRoutes(resolve: Resolve) {
     return c.json({ selected: false, count: count?.n ?? 0 });
   });
 
+  // ---- final selects: one shared list per project; any named reviewer adds or removes ----
+
+  async function setFinal(c: Ctx, on: boolean) {
+    const gate = await requireAccess(c, 'named');
+    if (gate instanceof Response) return gate;
+    // A curated link is a page of your own picks; the shared finals aren't part of it.
+    if (gate.t.curated) return c.json({ error: 'not found' }, 404);
+    const imageId = c.req.param('imageId')!;
+    if (!(await imageInScope(c, gate.t, imageId))) return c.json({ error: 'not found' }, 404);
+    if (on) {
+      await c.env.DB.prepare(
+        `INSERT OR IGNORE INTO finals (image_id, project_id, added_by, created_at) VALUES (?, ?, ?, ?)`,
+      )
+        .bind(imageId, gate.t.project.id, gate.s.rid, Date.now())
+        .run();
+    } else {
+      await c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ? AND project_id = ?`)
+        .bind(imageId, gate.t.project.id)
+        .run();
+    }
+    return c.json({ final: on });
+  }
+  r.put('/:key/finals/:imageId', (c) => setFinal(c, true));
+  r.delete('/:key/finals/:imageId', (c) => setFinal(c, false));
+
   // ---- retouch notes (reviewers) ----
 
   /** Notes on a photo this reviewer may see. On a curated link: only their own (as with picks). */

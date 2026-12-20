@@ -4,7 +4,6 @@ import Grid, { type Img } from './Grid';
 import Viewer from './Viewer';
 import type { Note, NotesApi } from './NotesPanel';
 import Uploader from './Uploader';
-import { selectedByEveryone, ACTIVE_SHARE, MIN_ACTIVE } from '../../shared/everyone';
 import SharePanel, { type ShareState } from './SharePanel';
 import Stats from './Stats';
 import CopyLink from './CopyLink';
@@ -47,6 +46,8 @@ interface GalleryData {
   albums: Album[];
   reviewers: Reviewer[];
   selectionsByReviewer: Record<string, string[]>;
+  /** The project's shared Final selects (image ids). Not on view-only or curated links. */
+  finals?: string[];
   rows: unknown[][];
   /** View-only links: where the page opens — one person's selects, or (null) everyone's. */
   view?: { person: string | null };
@@ -60,25 +61,23 @@ export type Filter =
   | { kind: 'all' }
   | { kind: 'mine' }
   | { kind: 'any' }
-  /** Selected by two or more different people. */
-  | { kind: 'agreed' }
-  /** Selected by every active reviewer (see shared/everyone.ts). */
-  | { kind: 'everyone' }
+  /** The project's shared Final selects: one list everyone signed in builds together. */
+  | { kind: 'final' }
   /** Frames with retouch notes. */
   | { kind: 'notes' }
   | { kind: 'dup' }
   | { kind: 'reviewer'; id: string };
 
-/** ?show=mine | all | 2plus | everyone | duplicates | stats, or ?person=<id>. Absent means all photos. */
+/** ?show=final | mine | all | notes | duplicates | stats, or ?person=<id>. Absent means all photos. */
 function viewFromUrl(): { filter: Filter; stats: boolean } {
   const q = new URLSearchParams(location.search);
   const person = q.get('person');
   if (person) return { filter: { kind: 'reviewer', id: person }, stats: false };
   switch (q.get('show')) {
     case 'mine': return { filter: { kind: 'mine' }, stats: false };
-    case 'all': return { filter: { kind: 'any' }, stats: false };
-    case '2plus': return { filter: { kind: 'agreed' }, stats: false };
-    case 'everyone': return { filter: { kind: 'everyone' }, stats: false };
+    case 'final': return { filter: { kind: 'final' }, stats: false };
+    // ♥♥+ and Everyone are gone; links made with them open on all selects.
+    case 'all': case '2plus': case 'everyone': return { filter: { kind: 'any' }, stats: false };
     case 'notes': return { filter: { kind: 'notes' }, stats: false };
     case 'duplicates': return { filter: { kind: 'dup' }, stats: false };
     case 'stats': return { filter: { kind: 'all' }, stats: true };
@@ -91,8 +90,7 @@ function viewToQuery(filter: Filter, stats: boolean): string {
   switch (filter.kind) {
     case 'mine': return '?show=mine';
     case 'any': return '?show=all';
-    case 'agreed': return '?show=2plus';
-    case 'everyone': return '?show=everyone';
+    case 'final': return '?show=final';
     case 'notes': return '?show=notes';
     case 'dup': return '?show=duplicates';
     case 'reviewer': return `?person=${filter.id}`;
@@ -100,11 +98,6 @@ function viewToQuery(filter: Filter, stats: boolean): string {
   }
 }
 
-/** Selected by two or more people. U+FE0E keeps the heart a text glyph, not a red emoji, on iOS. */
-const AGREED = '\u2665\uFE0E\u2665\uFE0E+';
-const AGREED_WORDS = 'Selected by 2 or more people';
-const EVERYONE_WORDS =
-  `Selected by everyone — counting only people who've selected at least ${ACTIVE_SHARE * 100}% of the photos`;
 
 /** A board's agency for a casting caption: "Wilhelmina — Men" reads as "Wilhelmina". */
 const agencyLabel = (albumName: string | undefined) => albumName?.split(/\s+[—–-]\s+/)[0]?.trim() || albumName || null;
@@ -191,6 +184,8 @@ export default function Gallery({
   useNoZoom();
   /** A curated link (/c/<token>): its sections, no sidebar, no filters. */
   const curatedLink = base.startsWith('/api/c/');
+  /** Final selects: everywhere but view-only and curated links. */
+  const finalsOn = !viewOnly && !curatedLink;
   const [initialView] = useState(() => (viewOnly || curatedLink ? { filter: { kind: 'all' } as Filter, stats: false } : viewFromUrl()));
   const [arrival] = useState(() => {
     const q = new URLSearchParams(location.search);
@@ -275,6 +270,7 @@ export default function Gallery({
         setFilter(d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
       }
     }
+    const finals = new Set(d.finals ?? []);
     setImages(
       d.rows.map((r) => ({
         id: r[0] as string,
@@ -293,6 +289,7 @@ export default function Gallery({
         notes: (r[13] as number) ?? 0,
         notesOpen: (r[14] as number) ?? 0,
         group: (r[15] as TalentGroup | null) ?? null,
+        final: finals.has(r[0] as string),
       })),
     );
     setSelectedBy(d.selectionsByReviewer ?? {});
@@ -522,6 +519,43 @@ export default function Gallery({
       if (img && !img.mine) toggleNowRef.current(id);
     });
   }, [toggleNow, needName]);
+
+  /**
+   * Final selects: one shared list. Optimistic like hearts, and per frame only
+   * the latest request's answer counts, so fast on-off taps can't land stale.
+   */
+  const finalFlight = useRef(new Map<string, number>());
+  const setFinalNow = useCallback((id: string, want: boolean) => {
+    const patch = (on: boolean) => {
+      imagesRef.current = imagesRef.current.map((img) => (img.id === id ? { ...img, final: on } : img));
+      setImages((list) => list.map((img) => (img.id === id ? { ...img, final: on } : img)));
+    };
+    const before = !!imagesRef.current.find((img) => img.id === id)?.final;
+    if (before === want) return;
+    patch(want);
+    const seq = (finalFlight.current.get(id) ?? 0) + 1;
+    finalFlight.current.set(id, seq);
+    api<{ final: boolean }>(`${base}/finals/${id}`, { method: want ? 'PUT' : 'DELETE' })
+      .then((res) => { if (finalFlight.current.get(id) === seq) patch(res.final); })
+      .catch((err) => { if (finalFlight.current.get(id) === seq) patch(before); onRemoved(err); });
+  }, [base, onRemoved]);
+  /** Add or take out; a guest is asked for their name first. */
+  const setFinal = useCallback((id: string, want: boolean) => {
+    needName('to build Final selects', () => setFinalNow(id, want));
+  }, [needName, setFinalNow]);
+  const toggleFinal = useCallback((id: string) => {
+    const img = imagesRef.current.find((x) => x.id === id);
+    if (img) setFinal(id, !img.final);
+  }, [setFinal]);
+  /** Tiles being dragged toward the Final selects bucket in the sidebar. */
+  const dragId = useRef<string | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [dropOver, setDropOver] = useState(false);
+  const onDragPhoto = useCallback((id: string | null) => {
+    dragId.current = id;
+    setDragging(id !== null);
+    if (id === null) setDropOver(false);
+  }, []);
   const startZipRef = useRef<() => Promise<void>>(async () => {});
 
   const deleteImage = useCallback(async (id: string) => {
@@ -570,8 +604,8 @@ export default function Gallery({
 
   /**
    * What a select is a vote for: a photo in a shoot, a model in a casting (any
-   * of their photos). Filters and counts work in these units, so the grid,
-   * "2+", "Everyone" and the numbers beside them always agree.
+   * of their photos). Filters and counts work in these units, so the grid
+   * and the numbers beside it always agree.
    */
   const unitOf = (img: GalleryImg) => (casting ? personKey(img) : img.id);
   const unitPicks = useMemo(() => {
@@ -591,10 +625,6 @@ export default function Gallery({
   }, [images, selectedBy, casting]); // eslint-disable-line react-hooks/exhaustive-deps
   const unitCount = peopleByKey ? peopleByKey.size : images.length;
   const pickerCount = (img: GalleryImg) => (casting ? unitPicks.pickers.get(unitOf(img))?.size ?? 0 : img.selects);
-  const everyone = useMemo(
-    () => selectedByEveryone(unitPicks.perReviewer, unitCount),
-    [unitPicks, unitCount],
-  );
   /** How many tiles a set of photos makes: models in a casting, photos in a shoot. */
   const countUnits = (list: GalleryImg[]) => (casting ? new Set(list.map(unitOf)).size : list.length);
 
@@ -602,8 +632,7 @@ export default function Gallery({
     switch (filter.kind) {
       case 'mine': return images.filter((i) => i.mine);
       case 'any': return images.filter((i) => pickerCount(i) > 0);
-      case 'agreed': return images.filter((i) => pickerCount(i) >= 2);
-      case 'everyone': return images.filter((i) => everyone.ids.has(unitOf(i)));
+      case 'final': return images.filter((i) => i.final);
       case 'notes': return images.filter((i) => (i.notes ?? 0) > 0);
       case 'dup': return images.filter((i) => i.dup);
       case 'reviewer': {
@@ -612,7 +641,7 @@ export default function Gallery({
       }
       default: return images;
     }
-  }, [images, filter, selectedBy, everyone, unitPicks]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [images, filter, selectedBy, unitPicks]); // eslint-disable-line react-hooks/exhaustive-deps
 
   /** Casting: the agencies, in board order, each with the boards it covers. */
   const agencies = useMemo(() => {
@@ -671,7 +700,7 @@ export default function Gallery({
   }, [visible, peopleByKey]); // eslint-disable-line react-hooks/exhaustive-deps
   liveListRef.current = liveList;
   // While full screen is open its set stays put: unselecting under "My selects"
-  // (or ♥♥+, Everyone…) keeps the photo on screen instead of skipping it, or
+  // (or Final selects…) keeps the photo on screen instead of skipping it, or
   // closing the viewer if it was the last. Filters apply again on close.
   const byId = useMemo(() => new Map(images.map((img) => [img.id, img])), [images]);
   const viewerList = useMemo(
@@ -745,6 +774,7 @@ export default function Gallery({
         ...members[0]!,
         count: members.length,
         mine: members.some((m) => m.mine),
+        final: members.some((m) => m.final),
         selects: pickers.size,
         notes: members.reduce((n, m) => n + (m.notes ?? 0), 0),
         notesOpen: members.reduce((n, m) => n + (m.notesOpen ?? 0), 0),
@@ -761,6 +791,23 @@ export default function Gallery({
     const mine = members.filter((m) => m.mine);
     if (mine.length) mine.forEach((m) => toggle(m.id));
     else toggle(members[0]!.id);
+  };
+
+  /** A model's tile: in Final selects if any of their photos is; taking it out takes them all out. */
+  const toggleFinalTile = (id: string) => {
+    const img = images.find((x) => x.id === id);
+    const members = img && peopleByKey ? peopleByKey.get(personKey(img)) ?? [img] : null;
+    if (!members || members.length < 2) { toggleFinal(id); return; }
+    const inFinal = members.filter((m) => m.final);
+    if (inFinal.length) inFinal.forEach((m) => setFinal(m.id, false));
+    else setFinal(members[0]!.id, true);
+  };
+  const dropFinal = (id: string) => {
+    const img = images.find((x) => x.id === id);
+    const members = img && peopleByKey ? peopleByKey.get(personKey(img)) ?? [img] : null;
+    // Dropping always adds: a model already in, stays in.
+    if (members && members.length > 1 && members.some((m) => m.final)) return;
+    setFinal(members?.[0]?.id ?? id, true);
   };
 
   // Keep the viewer on a real frame when the set under it shrinks (a delete).
@@ -797,6 +844,12 @@ export default function Gallery({
         if (e.repeat) return; // holding the key mustn't flicker the select
         const img = viewerList[openIndex];
         if (img) void toggle(img.id);
+      } else if (e.key.toLowerCase() === 'g' && !e.metaKey && !e.ctrlKey && !e.altKey && finalsOn) {
+        if (document.activeElement instanceof HTMLButtonElement) document.activeElement.blur();
+        e.preventDefault();
+        if (e.repeat) return;
+        const img = viewerList[openIndex];
+        if (img) toggleFinal(img.id);
       }
     };
     // Browsers press a focused button on Space's release; cancel that too.
@@ -806,7 +859,7 @@ export default function Gallery({
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('keyup', onKeyUp); };
-  }, [openIndex, viewerList, toggle, viewOnly]);
+  }, [openIndex, viewerList, toggle, toggleFinal, viewOnly, finalsOn]);
 
   if (!data) {
     return (
@@ -824,9 +877,7 @@ export default function Gallery({
   // The counts follow Men / Women / Kids, so "My selects 12" is what shows.
   const mineCount = countUnits(images.filter((i) => i.mine && inWho(i)));
   const anyCount = countUnits(images.filter((i) => pickerCount(i) > 0 && inWho(i)));
-  const agreedCount = countUnits(images.filter((i) => pickerCount(i) >= 2 && inWho(i)));
-  const everyoneCount = who === 'all' || !casting ? everyone.ids.size
-    : [...everyone.ids].filter((u) => groupByPerson.get(u) === who).length;
+  const finalCount = countUnits(images.filter((i) => i.final && inWho(i)));
   const notesCount = countUnits(images.filter((i) => (i.notes ?? 0) > 0 && inWho(i)));
   // Men / Women / Kids counts follow the agency picked in the sidebar.
   const whoCount = (g: TalentGroup) => [...groupByPerson].filter(([k, x]) => x === g
@@ -836,24 +887,21 @@ export default function Gallery({
 
   // Export follows the current filter: filtered to Alice, you export Alice's.
   const exportWho = filter.kind === 'mine' ? data.me.id : filter.kind === 'reviewer' ? filter.id : 'all';
-  const exportAgreed = filter.kind === 'agreed';
-  const exportEveryone = filter.kind === 'everyone';
+  const exportFinal = filter.kind === 'final';
   const exportLabel =
-    exportAgreed ? AGREED
-      : exportEveryone ? 'Everyone'
+    exportFinal ? 'Final selects'
       : exportWho === 'all' ? 'All selects'
       : exportWho === data.me.id ? 'My selects'
         : `${reviewers.find((r) => r.id === exportWho)?.name ?? 'Their'}'s selects`;
-  const exportCount = exportAgreed ? agreedCount : exportEveryone ? everyoneCount : exportWho === 'all' ? anyCount : picksOf(exportWho);
+  const exportCount = exportFinal ? finalCount : exportWho === 'all' ? anyCount : picksOf(exportWho);
   const exportHref = (format: 'csv' | 'txt') =>
-    `/api/admin/projects/${data.project.id}/export?format=${format}&reviewer=${exportWho}${exportAgreed ? '&min=2' : ''}${exportEveryone ? '&everyone=1' : ''}`;
+    `/api/admin/projects/${data.project.id}/export?format=${format}&reviewer=${exportWho}${exportFinal ? '&finals=1' : ''}`;
 
   /** What the download control acts on, as a phrase: "all photos", "Alice's selects". */
   const downloadPhrase =
     filter.kind === 'mine' ? 'my selects'
       : filter.kind === 'any' ? 'all selects'
-        : filter.kind === 'agreed' ? AGREED
-        : filter.kind === 'everyone' ? "everyone's selects"
+        : filter.kind === 'final' ? 'final selects'
         : filter.kind === 'notes' ? 'photos with notes'
         : filter.kind === 'dup' ? 'possible duplicates'
           : filter.kind === 'reviewer' ? `${reviewers.find((r) => r.id === filter.id)?.name ?? 'their'}'s selects`
@@ -870,7 +918,7 @@ export default function Gallery({
     dlAbort.current = controller;
     setDl({ done: 0, total: items.length, label: downloadPhrase });
     try {
-      await downloadZip(items, `${data.project.name} - ${filter.kind === 'agreed' ? 'Selected by 2+' : capitalised}`,
+      await downloadZip(items, `${data.project.name} - ${capitalised}`,
         (done, total) => setDl((d) => d && { ...d, done, total }), controller.signal);
       setDl((d) => d && { ...d, done: d.total });
       setTimeout(() => setDl((d) => (d && d.done >= d.total && !d.error ? null : d)), 2500);
@@ -973,8 +1021,7 @@ export default function Gallery({
       case 'mine': return personLink(data.me.id);
       case 'reviewer': return personLink(filter.id);
       case 'any': return { url: `${shareBase}?show=all&shared=1`, label: 'all selects' };
-      case 'agreed': return { url: `${shareBase}?show=2plus&shared=1`, label: AGREED };
-      case 'everyone': return { url: `${shareBase}?show=everyone&shared=1`, label: "everyone's selects" };
+      case 'final': return { url: `${shareBase}?show=final&shared=1`, label: 'Final selects' };
       default: return { url: shareBase, label: 'all photos' };
     }
   })();
@@ -995,8 +1042,7 @@ export default function Gallery({
       return r ? `${r.name}'s selects` : null;
     }
     if (f.kind === 'any') return 'All selects';
-    if (f.kind === 'agreed') return AGREED;
-    if (f.kind === 'everyone') return 'Everyone';
+    if (f.kind === 'final') return 'Final selects';
     return null;
   })();
 
@@ -1005,8 +1051,7 @@ export default function Gallery({
       : mode === 'upload' ? 'Add photos'
         : filter.kind === 'mine' ? 'My selects'
           : filter.kind === 'any' ? 'All selects'
-            : filter.kind === 'agreed' ? AGREED
-            : filter.kind === 'everyone' ? 'Everyone'
+            : filter.kind === 'final' ? 'Final selects'
             : filter.kind === 'notes' ? 'Notes'
             : filter.kind === 'dup' ? 'Possible duplicates'
               : filter.kind === 'reviewer' ? (reviewers.find((r) => r.id === filter.id)?.name ?? 'Selects')
@@ -1210,6 +1255,29 @@ export default function Gallery({
             onChange={(e) => { setQuery(e.target.value); setMode('browse'); }}
           />
         )}
+        {finalsOn && (
+          <div className="final-wrap">
+            {/* The shared bucket: drop a tile on it, or use Final on a photo. */}
+            <button
+              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}${dragging ? ' drop-ready' : ''}${dropOver ? ' drop-over' : ''}`}
+              title="One list for everyone on this project. Drag photos here, or choose Final on a photo."
+              onClick={() => { setFilter({ kind: 'final' }); setAgency(null); setMode('browse'); }}
+              onDragOver={(e) => { if (dragId.current) { e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; if (!dropOver) setDropOver(true); } }}
+              onDragLeave={() => setDropOver(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                const id = dragId.current;
+                onDragPhoto(null);
+                if (id) dropFinal(id);
+              }}
+            >
+              <span className="final-dot" aria-hidden="true" />
+              <span className="side-name">Final selects</span>
+              <span className="meta">{finalCount}</span>
+            </button>
+            {finalCount === 0 && <p className="meta final-hint">{dragging ? 'Drop here to add' : 'Drag photos here, or choose Final on a photo'}</p>}
+          </div>
+        )}
         <label>Show</label>
         {/* Picking what to show starts from everyone again: an agency picked below is cleared. */}
         <nav style={{ marginBottom: 20 }}>
@@ -1217,8 +1285,6 @@ export default function Gallery({
             { key: 'all', label: casting ? 'All talent' : 'All photos', n: allTalentCount },
             { key: 'mine', label: 'My selects', n: mineCount },
             { key: 'any', label: 'All selects', n: anyCount },
-            { key: 'agreed', label: AGREED, n: agreedCount, title: AGREED_WORDS },
-            { key: 'everyone', label: 'Everyone', n: everyoneCount, title: EVERYONE_WORDS },
             { key: 'notes', label: 'Notes', n: notesCount, title: 'Photos with retouch notes' },
           ] as const)
             .filter((f) => viewOnly ? f.key === 'all' || f.key === 'any'
@@ -1574,7 +1640,7 @@ export default function Gallery({
             reviewers={reviewers}
             unitOf={(img) => unitOf(img as GalleryImg)}
             pickersOf={(u) => unitPicks.pickers.get(u)}
-            everyoneUnits={everyone.ids}
+            finalUnits={new Set(images.filter((i) => i.final).map(unitOf))}
             casting={casting}
             onHide={async (id, hidden) => {
               await api(`/api/admin/reviewers/${id}/hidden`, { method: 'POST', body: JSON.stringify({ hidden }) });
@@ -1651,12 +1717,8 @@ export default function Gallery({
         {mode === 'browse' && filter.kind !== 'all' && visible.length === 0 && (
           <p className="sub" style={{ padding: '24px 0' }}>
             {filter.kind === 'dup' ? 'No duplicates.'
-              : filter.kind === 'agreed' ? 'No photo has been selected by two people yet.'
+              : filter.kind === 'final' ? 'Nothing in Final selects yet. Drag photos onto Final selects in the sidebar, or open a photo and choose Final.'
               : filter.kind === 'notes' ? 'No notes yet. Open a photo and choose Notes to add one.'
-              : filter.kind === 'everyone'
-                ? everyone.active.length < MIN_ACTIVE
-                  ? `Needs at least ${MIN_ACTIVE} people who've each selected ${ACTIVE_SHARE * 100}% or more of the photos.`
-                  : `No photo has been selected by all ${everyone.active.length} active reviewers yet.`
                 : 'Nothing selected yet.'}
           </p>
         )}
@@ -1760,6 +1822,8 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={viewOnly ? undefined : toggleTile}
+                onFinal={finalsOn ? toggleFinalTile : undefined}
+                onDragPhoto={onDragPhoto}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={false}
                 caption={(img) => ({
@@ -1856,6 +1920,8 @@ export default function Gallery({
                   if (i !== undefined) openViewer(i);
                 }}
                 onToggle={viewOnly ? undefined : casting ? toggleTile : toggle}
+                onFinal={finalsOn ? (casting ? toggleFinalTile : toggleFinal) : undefined}
+                onDragPhoto={onDragPhoto}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={admin && filter.kind === 'dup'}
                 caption={casting ? (img) => ({ title: talentName(img) }) : undefined}
@@ -1895,6 +1961,7 @@ export default function Gallery({
           onIndex={setOpenIndex}
           onClose={closeViewer}
           onToggle={viewOnly ? undefined : toggle}
+          onFinal={finalsOn ? toggleFinal : undefined}
           onDelete={admin ? deleteImage : undefined}
           // With no cover chosen, the first frame of the shoot stands in.
           coverId={data.project.coverImageId ?? images[0]?.id ?? null}
