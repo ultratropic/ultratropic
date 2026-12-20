@@ -1914,11 +1914,31 @@ export default function Gallery({
                 : 'Nothing selected yet.'}
           </p>
         )}
-        {mode === 'browse' && finalsOn && (filter.kind === 'mine' || filter.kind === 'reviewer' || filter.kind === 'any') && visible.length > 0 && (() => {
-          const tiles = casting ? tilesFor(visible) : visible;
+        {mode === 'browse' && finalsOn && visible.length > 0
+          && (picked.size > 0 || filter.kind === 'mine' || filter.kind === 'reviewer' || filter.kind === 'any') && (() => {
+          // With photos picked (⌘/shift-click), the button acts on those; otherwise on the whole view.
+          const all = casting ? tilesFor(visible) : visible;
+          const tiles = picked.size > 0 ? all.filter((t) => picked.has(t.id)) : all;
           const out = tiles.filter((t) => !t.final);
-          const whose = filter.kind === 'mine' ? 'my selects'
+          const whose = picked.size > 0 ? 'the picked photos'
+            : filter.kind === 'mine' ? 'my selects'
             : filter.kind === 'reviewer' ? `${reviewers.find((r) => r.id === filter.id)?.name ?? 'their'}'s selects` : 'all selects';
+          if (picked.size > 0) {
+            return (
+              <div className="final-all-row">
+                {out.length > 0 ? (
+                  <button className="final-all" onClick={() => { addFinals(out.map((t) => t.id)); setPicked(new Set()); }}>
+                    <span className="final-dot" aria-hidden="true" />
+                    {out.length === tiles.length
+                      ? `Add ${out.length} picked to Final selects`
+                      : `Add ${out.length} of ${tiles.length} picked to Final selects (${tiles.length - out.length} already in)`}
+                  </button>
+                ) : (
+                  <span className="meta"><span className="final-dot" aria-hidden="true" />All {tiles.length} picked are in Final selects</span>
+                )}
+              </div>
+            );
+          }
           return (
             <div className="final-all-row">
               {out.length > 0 ? (

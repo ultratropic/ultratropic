@@ -812,7 +812,12 @@ button.settings-toggle { width: 100%; }
 }
 
 /* "Add all … to Final selects" above the photos */
-.final-all-row { margin: 0 0 18px; }
+.final-all-row {
+  position: sticky; top: 0; z-index: 5; margin: 0 0 18px; padding: 10px 0;
+  background: color-mix(in srgb, var(--bg) 94%, transparent);
+  -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px);
+}
+@media (max-width: 760px) { .final-all-row { top: var(--bar-h, 60px); } }
 .final-all-row .final-dot { display: inline-block; margin-right: 8px; }
 .final-all {
   display: inline-flex; align-items: center; padding: 8px 14px; font-size: 13px; font-weight: 500;
