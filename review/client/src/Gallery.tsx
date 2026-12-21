@@ -4,6 +4,7 @@ import Grid, { initialsOf, type Img, type Picker } from './Grid';
 import Viewer from './Viewer';
 import type { Note, NotesApi } from './NotesPanel';
 import Uploader from './Uploader';
+import Sheet from './Sheet';
 import SharePanel, { type ShareState } from './SharePanel';
 import Stats from './Stats';
 import CopyLink from './CopyLink';
@@ -247,9 +248,11 @@ export default function Gallery({
   /** Phones: the sidebar lives behind this full-screen menu. */
   const [menuOpen, setMenuOpen] = useState(false);
   const [c1Help, setC1Help] = useState(false);
-  /** Owner: rarely used project settings (downloads, casting, reset, delete) live behind one button. */
+  /** Owner: rarely used project settings (downloads, casting, reset, delete), folded at the foot of Share & export. */
   const [settingsOpen, setSettingsOpen] = useState(false);
-  /** Reviewers: the other people's selects, folded away until asked for (null = decide by the view). */
+  /** Owner: the Share & export window. */
+  const [shareOpen, setShareOpen] = useState(false);
+  /** The other people's selects: folded for reviewers, and for the owner once the list is long (null = decide by the view). */
   const [peopleOpen, setPeopleOpen] = useState<boolean | null>(null);
   /** Sidebar album groups ("Day 1 · Look 01" → under "Day 1"), opened or closed by hand. */
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
@@ -1257,7 +1260,7 @@ export default function Gallery({
   });
 
   const downloadButton = canDownload && mode === 'browse' && visible.length > 0 ? (
-          <button className="ghost download-btn closes-menu" onClick={startZipNamed}
+          <button className="ghost download-btn closes-menu" onClick={() => { setShareOpen(false); startZipNamed(); }}
             disabled={!!dl && !dl.error && dl.done < dl.total}>
             <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
               <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor"
@@ -1442,7 +1445,8 @@ export default function Gallery({
 
   // A reviewer's own picks are "My selects": the list is everyone else, folded unless you're looking at one of them.
   const listedPeople = admin ? people : people.filter((r) => !r.isMe);
-  const peopleShown = admin || (peopleOpen ?? (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id)));
+  const peopleShown = (peopleOpen ?? ((admin && listedPeople.length <= 6)
+    || (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id))));
 
   const albumTitle = data.albums.length === 1 && !admin && !data.project.slug ? data.albums[0]!.name : null;
 
@@ -1508,6 +1512,16 @@ export default function Gallery({
           </p>
         ) : null}
 
+        {admin && (
+          <div className="side-actions">
+            <button className="side-share closes-menu" aria-haspopup="dialog" onClick={() => setShareOpen(true)}>Share &amp; export</button>
+            {(images.length > 0 || mode !== 'upload') && (
+              <button className="ghost closes-menu" onClick={() => setMode(mode === 'upload' ? 'browse' : 'upload')}>
+                {mode === 'upload' ? 'Back to photos' : '+ Add photos'}
+              </button>
+            )}
+          </div>
+        )}
         {casting && images.length > 0 && (
           <input
             className="find"
@@ -1564,13 +1578,13 @@ export default function Gallery({
               <span className="meta">{num(f.n)}</span>
             </button>
           ))}
-          {listedPeople.length > 0 && (admin ? <div className="side-sub">People</div> : (
+          {listedPeople.length > 0 && (
             <button className="side-sub side-toggle" aria-expanded={peopleShown}
               onClick={() => setPeopleOpen(!peopleShown)}>
               <span>People · {listedPeople.length}</span>
               <span className={`chev${peopleShown ? ' open' : ''}`} aria-hidden="true" />
             </button>
-          ))}
+          )}
           {peopleShown && listedPeople.map((r) => (
             <button
               key={r.id}
@@ -1585,75 +1599,6 @@ export default function Gallery({
             </button>
           ))}
         </nav>
-
-        {admin && images.length > 0 && casting && (
-          <>
-            <label>Shortlist · {exportLabel} ({num(exportCount)})</label>
-            <div className="export-row">
-              <a href={exportHref('csv')} download onClick={exportClick('csv')} aria-disabled={exportCount === 0}
-                title="Name, agency, portfolio, status and who picked them — opens in Numbers or Excel">
-                Download shortlist
-              </a>
-            </div>
-            <p className="meta export-more">
-              <a href={exportHref('txt')} download onClick={exportClick('txt')} aria-disabled={exportCount === 0}>Names only</a>
-            </p>
-          </>
-        )}
-        {admin && images.length > 0 && !casting && (
-          <>
-            <label>Capture One · {exportLabel} ({num(exportCount)})</label>
-            <div className="export-row">
-              <a href={exportHref('csv')} download aria-disabled={exportCount === 0}
-                title="Downloads a file for Scripts → Import Review Selects in Capture One">
-                Send to Capture One
-              </a>
-            </div>
-            <p className="meta export-more">
-              <a href={exportHref('txt')} download aria-disabled={exportCount === 0}>Filenames only</a>
-              {' · '}
-              <button className="text-btn" aria-expanded={c1Help} onClick={() => setC1Help((v) => !v)}>
-                {c1Help ? 'Hide script setup' : 'Get the script'}
-              </button>
-            </p>
-            {c1Help && (
-              <div className="meta c1-help">
-                <p>Once per computer:</p>
-                <ol>
-                  <li>
-                    <a href="/capture-one/import-review-selects.scpt" download="Import Review Selects.scpt">
-                      Download the script
-                    </a>
-                  </li>
-                  <li>In Capture One, choose Scripts → Open Scripts Folder and drag it in</li>
-                  <li>Choose Scripts → Update Scripts Menu</li>
-                </ol>
-                <p>Then each time: Send to Capture One here, and in Capture One choose
-                  Scripts → Import Review Selects and pick the file you just downloaded.</p>
-              </div>
-            )}
-          </>
-        )}
-
-        {admin && notesCount > 0 && (
-          <>
-            <label title="Each photo with its marks drawn on and its notes numbered beside it">
-              Retouch sheet · {sheetFrames.length} {sheetFrames.length === 1 ? 'photo' : 'photos'}
-            </label>
-            <div className="export-row">
-              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                title="One page per photo: the photo with its marks, notes beside it"
-                onClick={() => void startSheet('pdf')}>PDF</button>
-              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                title="Each photo as a JPEG with its marks drawn on, plus a text file of the notes"
-                onClick={() => void startSheet('zip')}>Marked JPEGs</button>
-            </div>
-            <label className="radio setting" style={{ marginTop: -10 }}>
-              <input type="checkbox" checked={sheetResolved} onChange={(e) => setSheetResolved(e.target.checked)} />
-              <span>Include resolved notes</span>
-            </label>
-          </>
-        )}
 
         <label>{casting ? 'Agencies' : 'Albums'}</label>
         <nav>
@@ -1708,8 +1653,8 @@ export default function Gallery({
         </nav>
 
         {admin ? (
-          <div className="side-foot">
-            {images.length > 0 && (
+          images.length > 0 && <div className="side-foot">
+            {(
               <nav className="side-tools">
                 <button
                   className={`side-link${mode === 'stats' ? ' active' : ''}`}
@@ -1729,151 +1674,6 @@ export default function Gallery({
                 )}
               </nav>
             )}
-            {downloadButton}
-            {(images.length > 0 || mode !== 'upload') && (
-              <button className="ghost closes-menu" style={{ width: '100%', marginBottom: 10 }}
-                onClick={() => setMode(mode === 'upload' ? 'browse' : 'upload')}>
-                {mode === 'upload' ? 'Back to photos' : '+ Add photos'}
-              </button>
-            )}
-            {data.project.slug && (
-              <>
-                <label>Reviewer link · opens on {shareTarget?.label}</label>
-                <CopyLink url={shareTarget?.url ?? `${location.origin}/p/${data.project.slug}`} />
-                {shareTarget?.hiddenPerson && (
-                  <p className="meta" style={{ margin: '-10px 0 16px' }}>
-                    This person is hidden from reviewers, so the link opens on all photos.
-                  </p>
-                )}
-              </>
-            )}
-            {viewKey && (
-              <>
-                <label>View-only link · {shareTarget?.label}</label>
-                {viewTokens[viewKey] ? (
-                  <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
-                ) : (
-                  <button className="ghost" style={{ width: '100%', marginBottom: 16 }}
-                    title="A page of just these selects for a client: nothing to click but the photos"
-                    onClick={async () => {
-                      await attempt('make the link', async () => {
-                        const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
-                          method: 'POST', body: JSON.stringify({ reviewerId: viewKey === 'all' ? null : viewKey }),
-                        });
-                        setViewTokens((t) => ({ ...t, [viewKey]: r.token }));
-                      });
-                    }}>
-                    Get view-only link
-                  </button>
-                )}
-              </>
-            )}
-            <button className="ghost settings-toggle" aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((v) => !v)}>
-              {settingsOpen ? 'Hide settings' : 'Settings'}
-            </button>
-            {settingsOpen && <div className="settings-panel">
-            <label className="radio setting">
-              <input
-                type="checkbox"
-                checked={data.project.allowDownloads}
-                onChange={async (e) => {
-                  const allowDownloads = e.target.checked;
-                  setData((d) => d && { ...d, project: { ...d.project, allowDownloads } });
-                  try {
-                    await api(`/api/admin/projects/${data.project.id}/settings`, {
-                      method: 'POST', body: JSON.stringify({ allowDownloads }),
-                    });
-                  } catch {
-                    setData((d) => d && { ...d, project: { ...d.project, allowDownloads: !allowDownloads } });
-                  }
-                }}
-              />
-              <span>Reviewers can download</span>
-            </label>
-            <label className="radio setting" title="Names under photos, portfolio links, a brief and a shortlist export">
-              <input
-                type="checkbox"
-                checked={casting}
-                onChange={async (e) => {
-                  const kind = e.target.checked ? 'casting' : 'shoot';
-                  const before = data.project.kind;
-                  setData((d) => d && { ...d, project: { ...d.project, kind } });
-                  try {
-                    await api(`/api/admin/projects/${data.project.id}/settings`, {
-                      method: 'POST', body: JSON.stringify({ kind }),
-                    });
-                    void loadGallery();
-                  } catch {
-                    setData((d) => d && { ...d, project: { ...d.project, kind: before } });
-                  }
-                }}
-              />
-              <span>Casting project</span>
-            </label>
-
-            <button
-              className="ghost"
-              style={{ width: '100%', marginBottom: 10 }}
-              title={data.project.archived ? 'Back on the project list' : 'Off the project list, into Archive. Its links keep working.'}
-              onClick={async () => {
-                const archived = !data.project.archived;
-                const ok = window.confirm(archived
-                  ? `Archive "${data.project.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
-                  : `Restore "${data.project.name}" to your project list?`);
-                if (!ok) return;
-                if (!(await attempt(archived ? 'archive it' : 'restore it', () => api(`/api/admin/projects/${data.project.id}/settings`, {
-                  method: 'POST', body: JSON.stringify({ archived }),
-                })))) return;
-                if (archived) onBack?.();
-                else setData((d) => d && { ...d, project: { ...d.project, archived } });
-              }}
-            >
-              {data.project.archived ? 'Move back to Projects' : 'Archive project'}
-            </button>
-
-            <button
-              className="ghost danger"
-              style={{ marginBottom: 10 }}
-              onClick={async () => {
-                const others = reviewers.filter((r) => !r.isMe).length;
-                const picks = Object.values(selectedBy).reduce((n, ids) => n + ids.length, 0);
-                // Two steps: say exactly what goes, then make them type it.
-                const first = window.confirm(
-                  `Reset "${data.project.name}"?\n\n` +
-                  `• ${picks} ${picks === 1 ? 'select' : 'selects'} will be cleared, including yours\n` +
-                  `• Final selects (${images.filter((i) => i.final).length}) will be emptied\n` +
-                  `• ${others} ${others === 1 ? 'reviewer' : 'reviewers'} will be removed (you stay), with their notes\n\n` +
-                  `Photos, albums, your notes, client links and settings are kept. This cannot be undone.`,
-                );
-                if (!first) return;
-                const typed = window.prompt('To confirm, type RESET');
-                if (typed?.trim().toUpperCase() !== 'RESET') return;
-                if (!(await attempt('reset it', () => api(`/api/admin/projects/${data.project.id}/reset`, {
-                  method: 'POST', body: JSON.stringify({ confirm: 'RESET' }),
-                })))) return;
-                setFilter({ kind: 'all' });
-                void loadGallery();
-              }}
-            >
-              Reset selects &amp; reviewers
-            </button>
-
-            <button
-              className="ghost danger"
-              onClick={async () => {
-                const ok = window.confirm(
-                  `Delete "${data.project.name}"?\n\n${data.albums.length} albums and ${images.length} images will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
-                  (data.project.archived ? '' : '\n\nTo keep it out of the way instead, choose Archive project.'),
-                );
-                if (!ok) return;
-                if (window.prompt(`To delete "${data.project.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
-                if (await attempt('delete it', () => api(`/api/admin/projects/${data.project.id}`, { method: 'DELETE' }))) onBack?.();
-              }}
-            >
-              Delete project
-            </button>
-            </div>}
           </div>
         ) : viewOnly ? null : (
           <div className="side-foot">
@@ -2359,6 +2159,229 @@ export default function Gallery({
               .map((r) => (r.isMe ? 'You' : r.name));
           })()}
         />
+      )}
+      {admin && shareOpen && (
+        <Sheet title="Share & export"
+          sub={mode === 'browse' ? <>For what you're viewing now: <strong>{viewLabel}</strong></> : null}
+          onClose={() => setShareOpen(false)}>
+          <div className="sheet-body">
+            {data.project.slug && (
+              <>
+                <h3>Reviewer link · opens on {shareTarget?.label}</h3>
+                <p className="meta">They can look, heart, leave notes and build Final selects.</p>
+                <CopyLink url={shareTarget?.url ?? `${location.origin}/p/${data.project.slug}`} />
+                {shareTarget?.hiddenPerson && (
+                  <p className="meta" style={{ margin: '8px 0 0' }}>
+                    This person is hidden from reviewers, so the link opens on all photos.
+                  </p>
+                )}
+              </>
+            )}
+            {viewKey && (
+              <>
+                <h3>View-only link · {shareTarget?.label}</h3>
+                <p className="meta">Just these photos, with nothing to change. For a client who only needs to look.</p>
+                {viewTokens[viewKey] ? (
+                  <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
+                ) : (
+                  <button className="ghost" 
+                    title="A page of just these selects for a client: nothing to click but the photos"
+                    onClick={async () => {
+                      await attempt('make the link', async () => {
+                        const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
+                          method: 'POST', body: JSON.stringify({ reviewerId: viewKey === 'all' ? null : viewKey }),
+                        });
+                        setViewTokens((t) => ({ ...t, [viewKey]: r.token }));
+                      });
+                    }}>
+                    Get view-only link
+                  </button>
+                )}
+              </>
+            )}
+        {images.length > 0 && casting && (
+          <>
+            <h3>Shortlist · {exportLabel} ({num(exportCount)})</h3>
+            <div className="export-row">
+              <a href={exportHref('csv')} download onClick={exportClick('csv')} aria-disabled={exportCount === 0}
+                title="Name, agency, portfolio, status and who picked them — opens in Numbers or Excel">
+                Download shortlist
+              </a>
+            </div>
+            <p className="meta export-more">
+              <a href={exportHref('txt')} download onClick={exportClick('txt')} aria-disabled={exportCount === 0}>Names only</a>
+            </p>
+          </>
+        )}
+        {images.length > 0 && !casting && (
+          <>
+            <h3>Capture One · {exportLabel} ({num(exportCount)})</h3>
+            <div className="export-row">
+              <a href={exportHref('csv')} download aria-disabled={exportCount === 0}
+                title="Downloads a file for Scripts → Import Review Selects in Capture One">
+                Send to Capture One
+              </a>
+            </div>
+            <p className="meta export-more">
+              <a href={exportHref('txt')} download aria-disabled={exportCount === 0}>Filenames only</a>
+              {' · '}
+              <button className="text-btn" aria-expanded={c1Help} onClick={() => setC1Help((v) => !v)}>
+                {c1Help ? 'Hide script setup' : 'Get the script'}
+              </button>
+            </p>
+            {c1Help && (
+              <div className="meta c1-help">
+                <p>Once per computer:</p>
+                <ol>
+                  <li>
+                    <a href="/capture-one/import-review-selects.scpt" download="Import Review Selects.scpt">
+                      Download the script
+                    </a>
+                  </li>
+                  <li>In Capture One, choose Scripts → Open Scripts Folder and drag it in</li>
+                  <li>Choose Scripts → Update Scripts Menu</li>
+                </ol>
+                <p>Then each time: Send to Capture One here, and in Capture One choose
+                  Scripts → Import Review Selects and pick the file you just downloaded.</p>
+              </div>
+            )}
+          </>
+        )}
+
+        {notesCount > 0 && (
+          <>
+            <h3 title="Each photo with its marks drawn on and its notes numbered beside it">
+              Retouch sheet · {sheetFrames.length} {sheetFrames.length === 1 ? 'photo' : 'photos'}
+            </h3>
+            <div className="export-row">
+              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
+                title="One page per photo: the photo with its marks, notes beside it"
+                onClick={() => { setShareOpen(false); void startSheet('pdf'); }}>PDF</button>
+              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
+                title="Each photo as a JPEG with its marks drawn on, plus a text file of the notes"
+                onClick={() => { setShareOpen(false); void startSheet('zip'); }}>Marked JPEGs</button>
+            </div>
+            <label className="radio setting">
+              <input type="checkbox" checked={sheetResolved} onChange={(e) => setSheetResolved(e.target.checked)} />
+              <span>Include resolved notes</span>
+            </label>
+          </>
+        )}
+
+            {downloadButton && (
+              <>
+                <h3>Photos</h3>
+                {downloadButton}
+              </>
+            )}
+            <button className="ghost settings-toggle" aria-expanded={settingsOpen}
+              onClick={() => setSettingsOpen((v) => !v)}>
+              {settingsOpen ? 'Hide project settings' : 'Project settings'}
+            </button>
+            {settingsOpen && <div className="settings-panel">
+            <label className="radio setting">
+              <input
+                type="checkbox"
+                checked={data.project.allowDownloads}
+                onChange={async (e) => {
+                  const allowDownloads = e.target.checked;
+                  setData((d) => d && { ...d, project: { ...d.project, allowDownloads } });
+                  try {
+                    await api(`/api/admin/projects/${data.project.id}/settings`, {
+                      method: 'POST', body: JSON.stringify({ allowDownloads }),
+                    });
+                  } catch {
+                    setData((d) => d && { ...d, project: { ...d.project, allowDownloads: !allowDownloads } });
+                  }
+                }}
+              />
+              <span>Reviewers can download</span>
+            </label>
+            <label className="radio setting" title="Names under photos, portfolio links, a brief and a shortlist export">
+              <input
+                type="checkbox"
+                checked={casting}
+                onChange={async (e) => {
+                  const kind = e.target.checked ? 'casting' : 'shoot';
+                  const before = data.project.kind;
+                  setData((d) => d && { ...d, project: { ...d.project, kind } });
+                  try {
+                    await api(`/api/admin/projects/${data.project.id}/settings`, {
+                      method: 'POST', body: JSON.stringify({ kind }),
+                    });
+                    void loadGallery();
+                  } catch {
+                    setData((d) => d && { ...d, project: { ...d.project, kind: before } });
+                  }
+                }}
+              />
+              <span>Casting project</span>
+            </label>
+
+            <button
+              className="ghost"
+              style={{ width: '100%', marginBottom: 10 }}
+              title={data.project.archived ? 'Back on the project list' : 'Off the project list, into Archive. Its links keep working.'}
+              onClick={async () => {
+                const archived = !data.project.archived;
+                const ok = window.confirm(archived
+                  ? `Archive "${data.project.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
+                  : `Restore "${data.project.name}" to your project list?`);
+                if (!ok) return;
+                if (!(await attempt(archived ? 'archive it' : 'restore it', () => api(`/api/admin/projects/${data.project.id}/settings`, {
+                  method: 'POST', body: JSON.stringify({ archived }),
+                })))) return;
+                if (archived) onBack?.();
+                else setData((d) => d && { ...d, project: { ...d.project, archived } });
+              }}
+            >
+              {data.project.archived ? 'Move back to Projects' : 'Archive project'}
+            </button>
+
+            <button
+              className="ghost danger"
+              style={{ marginBottom: 10 }}
+              onClick={async () => {
+                const others = reviewers.filter((r) => !r.isMe).length;
+                const picks = Object.values(selectedBy).reduce((n, ids) => n + ids.length, 0);
+                // Two steps: say exactly what goes, then make them type it.
+                const first = window.confirm(
+                  `Reset "${data.project.name}"?\n\n` +
+                  `• ${picks} ${picks === 1 ? 'select' : 'selects'} will be cleared, including yours\n` +
+                  `• Final selects (${images.filter((i) => i.final).length}) will be emptied\n` +
+                  `• ${others} ${others === 1 ? 'reviewer' : 'reviewers'} will be removed (you stay), with their notes\n\n` +
+                  `Photos, albums, your notes, client links and settings are kept. This cannot be undone.`,
+                );
+                if (!first) return;
+                const typed = window.prompt('To confirm, type RESET');
+                if (typed?.trim().toUpperCase() !== 'RESET') return;
+                if (!(await attempt('reset it', () => api(`/api/admin/projects/${data.project.id}/reset`, {
+                  method: 'POST', body: JSON.stringify({ confirm: 'RESET' }),
+                })))) return;
+                setFilter({ kind: 'all' });
+                void loadGallery();
+              }}
+            >
+              Reset selects &amp; reviewers
+            </button>
+
+            <button
+              className="ghost danger"
+              onClick={async () => {
+                const ok = window.confirm(
+                  `Delete "${data.project.name}"?\n\n${data.albums.length} albums and ${images.length} images will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
+                  (data.project.archived ? '' : '\n\nTo keep it out of the way instead, choose Archive project.'),
+                );
+                if (!ok) return;
+                if (window.prompt(`To delete "${data.project.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
+                if (await attempt('delete it', () => api(`/api/admin/projects/${data.project.id}`, { method: 'DELETE' }))) onBack?.();
+              }}
+            >
+              Delete project
+            </button>
+            </div>}
+          </div>
+        </Sheet>
       )}
       {nameAsk && (
         <NameGate
