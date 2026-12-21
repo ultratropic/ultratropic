@@ -21,10 +21,13 @@ interface Info {
  */
 export default function ReviewerApp({ base }: { base: string }) {
   const [info, setInfo] = useState<Info | null>(null);
-  const [notFound, setNotFound] = useState(false);
+  /** 'gone': there's no such link. 'offline': it couldn't be opened just now, which is not the same thing. */
+  const [failed, setFailed] = useState<'gone' | 'offline' | null>(null);
+  const [attempt, setAttempt] = useState(0);
   const [joined, setJoined] = useState(false);
 
   useEffect(() => {
+    setFailed(null);
     api<Info>(base)
       .then(async (i) => {
         // No password to ask for: open the link as a guest (or, for someone this
@@ -36,10 +39,20 @@ export default function ReviewerApp({ base }: { base: string }) {
         setInfo(i);
         setJoined(i.joined);
       })
-      .catch(() => setNotFound(true));
-  }, [base]);
+      .catch((err) => setFailed(err instanceof ApiError && err.status === 404 ? 'gone' : 'offline'));
+  }, [base, attempt]);
 
-  if (notFound) {
+  if (failed === 'offline') {
+    return (
+      <div className="wrap" style={{ maxWidth: 380 }}>
+        <Logo width={150} style={{ marginBottom: 44 }} />
+        <h1>Couldn't open the gallery</h1>
+        <p className="sub">Your link is fine. Check your connection and try again.</p>
+        <button onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+      </div>
+    );
+  }
+  if (failed === 'gone') {
     return (
       <div className="wrap" style={{ maxWidth: 380 }}>
       <Logo width={150} style={{ marginBottom: 44 }} />

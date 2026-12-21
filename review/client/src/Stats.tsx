@@ -100,7 +100,7 @@ export default function Stats({
               <th>Album</th>
               <th className="num">{casting ? 'People' : 'Images'}</th>
               <th className="num">Selected</th>
-              <th className="num" title="In Final selects">Final</th>
+              <th className="num">Final selects</th>
               {active.map((r) => <th key={r.id} className="num">{r.name}</th>)}
             </tr>
           </thead>

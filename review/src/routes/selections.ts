@@ -2,7 +2,7 @@ import { Hono } from 'hono';
 import { ulid } from '../lib/ids';
 import { owner } from '../lib/owner';
 import { buildGallery } from '../lib/gallery';
-import { listFinals, parseFinalsBody, setFinals } from '../lib/finals';
+import { listFinals, liveState, parseFinalsBody, parseRestoreBody, restoreFinals, setFinals } from '../lib/finals';
 import { listNotes, listProjectNotes, addNote, noteImage, resolveNote, deleteNote } from '../lib/notes';
 import { INTERNAL_OWNER } from '../types';
 import type { Env, Vars } from '../types';
@@ -30,10 +30,10 @@ async function adminReviewer(c: Ctx, projectId: string, name?: string): Promise<
   const { uid, wid } = owner(c);
   const now = Date.now();
   const existing = await c.env.DB.prepare(
-    `SELECT id FROM reviewers WHERE project_id = ? AND user_id = ?`,
+    `SELECT id, last_seen_at FROM reviewers WHERE project_id = ? AND user_id = ?`,
   )
     .bind(projectId, uid)
-    .first<{ id: string }>();
+    .first<{ id: string; last_seen_at: number }>();
 
   if (existing) {
     if (name?.trim() && name.trim().length <= 80) {
@@ -41,9 +41,12 @@ async function adminReviewer(c: Ctx, projectId: string, name?: string): Promise<
         .bind(name.trim(), now, existing.id)
         .run();
     } else {
-      await c.env.DB.prepare(`UPDATE reviewers SET last_seen_at = ? WHERE id = ?`)
-        .bind(now, existing.id)
-        .run();
+      // Runs on every request, the open page's polling included: write at most every five minutes.
+      if (now - existing.last_seen_at > 300_000) {
+        await c.env.DB.prepare(`UPDATE reviewers SET last_seen_at = ? WHERE id = ?`)
+          .bind(now, existing.id)
+          .run();
+      }
     }
     return existing.id;
   }
@@ -158,17 +161,24 @@ sel.get('/projects/:pid/finals', async (c) => {
   const projectId = c.req.param('pid');
   const reviewerId = await adminReviewer(c, projectId);
   if (!reviewerId) return c.json({ error: 'project not found' }, 404);
-  return c.json({ finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true }) });
+  return c.json(await liveState(c.env, { projectId, viewerId: reviewerId, admin: true, since: c.req.query('since') }));
 });
 
 sel.post('/projects/:pid/finals', async (c) => {
   const projectId = c.req.param('pid');
   const reviewerId = await adminReviewer(c, projectId);
   if (!reviewerId) return c.json({ error: 'project not found' }, 404);
-  const body = parseFinalsBody(await c.req.json().catch(() => null));
+  const raw = await c.req.json().catch(() => null);
+  // { restore }: undoing a removal, so each photo goes back under whoever had added it.
+  const restore = parseRestoreBody(raw);
+  if (restore) {
+    await restoreFinals(c.env, projectId, restore);
+    return c.json({ finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true, ids: restore.map((r) => r.id) }) });
+  }
+  const body = parseFinalsBody(raw);
   if (!body) return c.json({ error: 'bad request' }, 400);
-  await setFinals(c.env, { projectId, reviewerId, ids: body.ids, final: body.final, anyAdder: true });
-  return c.json({ finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true, ids: body.ids }) });
+  const removed = await setFinals(c.env, { projectId, reviewerId, ids: body.ids, final: body.final, anyAdder: true });
+  return c.json({ removed, finals: await listFinals(c.env, { projectId, viewerId: reviewerId, admin: true, ids: body.ids }) });
 });
 
 // ---- retouch notes (owner) ----

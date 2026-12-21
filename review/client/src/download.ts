@@ -5,9 +5,23 @@
  * as WebP. Clients expect JPEGs, so each frame is re-encoded as it downloads and
  * named with its original filename — the same name that matches the RAW in
  * Capture One. The ZIP is "stored" (JPEGs don't compress) with a folder per album.
+ *
+ * A big set comes as several ZIPs: one ZIP holds at most 4 GB, and a browser
+ * can't keep that much in memory anyway. Each part is saved and let go before
+ * the next is fetched.
  */
 
 const JPEG_QUALITY = 0.92;
+/** Finish a ZIP and start the next once it holds this much. */
+const PART_BYTES = 1_000_000_000;
+/** What a 2400px review copy comes to as a JPEG, measured over a real shoot. */
+const TYPICAL_JPEG = 950_000;
+
+/** Roughly how big a download is, and in how many ZIPs it will arrive. */
+export function estimate(photos: number): { gb: number; parts: number } {
+  const bytes = photos * TYPICAL_JPEG;
+  return { gb: bytes / 1e9, parts: Math.max(1, Math.ceil(bytes / PART_BYTES)) };
+}
 
 let crcTable: Uint32Array | null = null;
 function crc32(bytes: Uint8Array): number {
@@ -38,10 +52,22 @@ async function asJpeg(blob: Blob): Promise<Blob> {
   return out;
 }
 
+/** One frame as a JPEG. A dropped connection or a server hiccup is retried: one blip mustn't lose a long download. */
 async function fetchFrame(previewKey: string, signal?: AbortSignal): Promise<Blob> {
-  const res = await fetch(`/i/${previewKey}`, { credentials: 'same-origin', signal });
-  if (!res.ok) throw new Error(`download failed (${res.status})`);
-  return asJpeg(await res.blob());
+  for (let tries = 1; ; tries++) {
+    try {
+      const res = await fetch(`/i/${previewKey}`, { credentials: 'same-origin', signal });
+      if (res.ok) return await asJpeg(await res.blob());
+      if (res.status < 500 && res.status !== 429) throw new DOMException(`a photo is no longer available (${res.status})`, 'DataError');
+      throw new Error(`the server didn't answer (${res.status})`);
+    } catch (err) {
+      const name = (err as Error).name;
+      if (signal?.aborted || name === 'AbortError' || name === 'DataError' || tries >= 4) {
+        throw err instanceof TypeError ? new Error('the connection dropped. Check it and try again') : err;
+      }
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** (tries - 1)));
+    }
+  }
 }
 
 /** The original name, but always ending .jpg/.jpeg since that's what it now is. */
@@ -73,10 +99,29 @@ export async function downloadZip(
   zipName: string,
   onProgress: (done: number, total: number) => void,
   signal: AbortSignal,
-): Promise<void> {
-  const files: Array<{ name: string; data: Blob } | undefined> = new Array(items.length);
+): Promise<number> {
   let done = 0;
   let next = 0;
+  let part = 0;
+  /** Fetched and not yet saved, by place in the list. */
+  let held = new Map<number, { name: string; data: Blob }>();
+  let bytes = 0;
+  let saving: Promise<void> = Promise.resolve();
+
+  const saveHeld = (last: boolean) => {
+    const files = [...held].sort((a, b) => a[0] - b[0]).map(([, f]) => f);
+    held = new Map();
+    bytes = 0;
+    const n = ++part;
+    const only = last && n === 1;
+    // One after another, so two parts are never being put together at once.
+    saving = saving.then(async () => {
+      if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
+      save(await buildZip(files), `${safeSegment(only ? zipName : `${zipName} (part ${n})`)}.zip`);
+    });
+    saving.catch(() => {}); // reported where it's awaited
+    return saving;
+  };
 
   // A few frames at a time: enough to keep the network busy without holding
   // dozens of decoded 2400px bitmaps at once.
@@ -85,12 +130,22 @@ export async function downloadZip(
       if (signal.aborted) throw new DOMException('cancelled', 'AbortError');
       const i = next++;
       const item = items[i]!;
-      files[i] = { name: `${safeSegment(item.album)}/${jpegName(item.filename)}`, data: await fetchFrame(item.preview, signal) };
+      const data = await fetchFrame(item.preview, signal);
+      held.set(i, { name: `${safeSegment(item.album)}/${jpegName(item.filename)}`, data });
+      bytes += data.size;
       onProgress(++done, items.length);
+      if (bytes >= PART_BYTES && done < items.length) await saveHeld(false);
     }
   }
-  await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
-  save(await buildZip(files as Array<{ name: string; data: Blob }>), `${safeSegment(zipName)}.zip`);
+  try {
+    await Promise.all(Array.from({ length: Math.min(4, items.length) }, worker));
+  } catch (err) {
+    next = items.length; // the other workers stop too, rather than fetching for nothing
+    throw err;
+  }
+  await saving;
+  if (held.size) await saveHeld(true);
+  return part;
 }
 
 /** A "stored" (uncompressed) ZIP of these files, names as given (UTF-8, "/" for folders). */

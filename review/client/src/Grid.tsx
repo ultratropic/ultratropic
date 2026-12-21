@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 export interface Img {
   id: string;
@@ -91,9 +91,9 @@ export function initialsOf(name: string): string {
 }
 
 /**
- * One heart: red if you picked the frame, dark if only others did. When
- * anyone else picked it, their initials sit beside it in small circles (yours
- * in red), up to three, then "+N" — so a scan of the grid says who, not just how many.
+ * The heart is yours alone: filled and red if you picked the frame, an outline
+ * if you didn't. Anyone else's pick shows as their initials beside it in small
+ * circles (yours in red), up to three, then "+N".
  */
 function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: string) => void; pickers: Picker[] }) {
   const n = img.selects ?? 0;
@@ -120,7 +120,7 @@ function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: strin
         title={names ? `Selected by ${names}` : 'Select'}
         onClick={(e) => { e.stopPropagation(); onToggle(img.id); }}
       >
-        {n > 0 ? '\u2665\uFE0E' : '\u2661\uFE0E'}
+        {img.mine ? '\u2665\uFE0E' : '\u2661\uFE0E'}
       </button>
     </span>
   );
@@ -198,25 +198,29 @@ export default function Grid({
    * landed. Re-rendering only when the window has moved a meaningful distance
    * keeps the cost of measuring on every scroll event down.
    */
+  const lastRange = useRef({ top: NaN, bottom: NaN });
+  const update = useCallback(() => {
+    const el = ref.current;
+    if (!el) return;
+    const { top } = el.getBoundingClientRect();
+    const next = { top: -top - OVERSCAN, bottom: -top + window.innerHeight + OVERSCAN };
+    const last = lastRange.current;
+    if (Math.abs(next.top - last.top) < 120 && Math.abs(next.bottom - last.bottom) < 120) return;
+    lastRange.current = next;
+    setRange(next);
+  }, []);
+  // A grid can come on screen without any scrolling: a filter shrinks the albums
+  // above it, a panel closes. So look again after every render, not only on
+  // scroll, or an album sits there blank until someone scrolls.
+  useLayoutEffect(update);
   useEffect(() => {
-    let last = { top: NaN, bottom: NaN };
-    const update = () => {
-      const el = ref.current;
-      if (!el) return;
-      const { top } = el.getBoundingClientRect();
-      const next = { top: -top - OVERSCAN, bottom: -top + window.innerHeight + OVERSCAN };
-      if (Math.abs(next.top - last.top) < 120 && Math.abs(next.bottom - last.bottom) < 120) return;
-      last = next;
-      setRange(next);
-    };
-    update();
     window.addEventListener('scroll', update, { passive: true });
     window.addEventListener('resize', update);
     return () => {
       window.removeEventListener('scroll', update);
       window.removeEventListener('resize', update);
     };
-  }, []);
+  }, [update]);
 
   const { rows, total } = useMemo(
     () => (width > 0 ? layout(images, width, captionHeight, rowHeight, maxPerRow) : { rows: [], total: 0 }),
@@ -303,7 +307,7 @@ export default function Grid({
                   className={`final-btn${img.final ? ' on' : ''}`}
                   aria-pressed={!!img.final}
                   aria-label={img.final ? `Take ${img.filename} out of Final selects` : `Add ${img.filename} to Final selects`}
-                  title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
+                  title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy === 'You' ? 'you' : img.finalBy}` : ''}. Click to take out` : 'Add to Final selects'}
                   onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
                 >
                   {img.final ? (

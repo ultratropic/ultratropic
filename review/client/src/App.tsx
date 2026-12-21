@@ -3,6 +3,7 @@ import { api, ApiError, type Project } from './api';
 import Gallery from './Gallery';
 import Logo from './Logo';
 import { brand } from './brand';
+import { copyLink, num } from './ui';
 
 /** No password, a link by email: everyone on the public product, and the internal deployment's other admins. */
 function EmailLogin({ onBack }: { onBack?: () => void }) {
@@ -102,16 +103,23 @@ function NewProject({ onCreated }: { onCreated: (p: { id: string }) => void }) {
   const [name, setName] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
 
   async function create(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
-    const created = await api<{ id: string }>('/api/admin/projects', {
-      method: 'POST',
-      body: JSON.stringify({ name, password: password || undefined }),
-    });
-    setName(''); setPassword(''); setBusy(false); setOpen(false);
-    onCreated(created);
+    setErr('');
+    try {
+      const created = await api<{ id: string }>('/api/admin/projects', {
+        method: 'POST',
+        body: JSON.stringify({ name, password: password || undefined }),
+      });
+      setName(''); setPassword(''); setOpen(false);
+      onCreated(created);
+    } catch (error) {
+      setErr(error instanceof ApiError ? `Couldn't create it: ${error.message}.` : "Couldn't create it. Check your connection and try again.");
+    }
+    setBusy(false);
   }
 
   if (!open) {
@@ -128,7 +136,8 @@ function NewProject({ onCreated }: { onCreated: (p: { id: string }) => void }) {
         <input id="p" type="text" value={password} onChange={(e) => setPassword(e.target.value)} />
       </div>
       <button disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create'}</button>{' '}
-      <button type="button" className="ghost" onClick={() => setOpen(false)}>Cancel</button>
+      <button type="button" className="ghost" onClick={() => { setOpen(false); setErr(''); }}>Cancel</button>
+      {err && <p className="err">{err}</p>}
     </form>
   );
 }
@@ -150,6 +159,7 @@ const archiveFromUrl = () => new URLSearchParams(location.search).has('archive')
 
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
+  const [offline, setOffline] = useState(false);
   const [projects, setProjects] = useState<Project[]>([]);
   const [viewing, setViewingState] = useState<string | null>(projectFromPath);
   const [archive, setArchiveState] = useState(archiveFromUrl);
@@ -198,9 +208,32 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    api('/api/admin/me').then(() => { setAuthed(true); return load(); }).catch(() => setAuthed(false));
-  }, [load]);
+    void start();
+  }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  /** Signed out shows the sign-in page; a dropped connection says so instead. */
+  async function start() {
+    setOffline(false);
+    try {
+      await api('/api/admin/me');
+      setAuthed(true);
+      await load();
+    } catch (err) {
+      if (err instanceof ApiError && err.status === 401) setAuthed(false);
+      else setOffline(true);
+    }
+  }
+
+  if (offline && (authed === null || !viewing)) {
+    return (
+      <div className="wrap" style={{ maxWidth: 380 }}>
+        <Logo width={150} style={{ marginBottom: 44 }} />
+        <h1>Couldn't load your projects</h1>
+        <p className="sub">Check your connection and try again.</p>
+        <button onClick={() => void start()}>Try again</button>
+      </div>
+    );
+  }
   if (authed === null) return null;
   if (!authed) return <Login onDone={() => { setAuthed(true); void load(); }} />;
 
@@ -271,7 +304,7 @@ export default function App() {
         <span className="album-menu-list" role="menu">
           {p.slug && (
             <button role="menuitem" title="The link reviewers open: every album" onClick={async () => {
-              await navigator.clipboard.writeText(`${location.origin}/p/${p.slug}`).catch(() => {});
+              if (!(await copyLink(`${location.origin}/p/${p.slug}`))) return;
               setCopied(p.id);
               setTimeout(() => {
                 setCopied((c) => (c === p.id ? null : c));
@@ -294,8 +327,8 @@ export default function App() {
 
   const meta = (p: Project) => (
     <>
-      {p.album_count} {p.album_count === 1 ? 'album' : 'albums'} · {p.image_count} images
-      {p.selected_count > 0 && ` · ${p.selected_count} selected`}
+      {p.album_count} {p.album_count === 1 ? 'album' : 'albums'} · {num(p.image_count)} images
+      {p.selected_count > 0 && ` · ${num(p.selected_count)} selected`}
     </>
   );
 

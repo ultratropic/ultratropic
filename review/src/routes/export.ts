@@ -32,14 +32,23 @@ function localTime(ms: number | null): string {
  * reviewer=all exports the union of all selects; an id exports one
  * person's. finals=1 exports the project's shared Final selects instead.
  * Rows follow gallery order: album, then frame.
+ *
+ * POST takes the same query plus { ids }: only the people or photos among those
+ * (a casting narrowed to an agency, to Men / Women / Kids, or by name).
  */
-exp.get('/projects/:pid/export', async (c) => {
+exp.on(['GET', 'POST'], '/projects/:pid/export', async (c) => {
   const projectId = c.req.param('pid');
   const format = c.req.query('format') === 'txt' ? 'txt' : 'csv';
   const reviewerParam = c.req.query('reviewer') ?? 'all';
   const albumParam = c.req.query('album') ?? null;
   /** finals=1: the project's shared Final selects, whoever added them. */
   const finalsOnly = c.req.query('finals') === '1';
+  let only: Set<string> | null = null;
+  if (c.req.method === 'POST') {
+    const { ids } = await c.req.json<{ ids?: unknown }>().catch(() => ({ ids: undefined }));
+    if (!Array.isArray(ids) || ids.length > 20_000 || !ids.every((id) => typeof id === 'string')) return c.json({ error: 'bad request' }, 400);
+    only = new Set(ids as string[]);
+  }
 
   const project = await c.env.DB.prepare(`SELECT id, name, kind FROM projects WHERE id = ?`)
     .bind(projectId)
@@ -89,7 +98,7 @@ exp.get('/projects/:pid/export', async (c) => {
   /**
    * What a select is a vote for: a photo in a shoot, a model in a casting (any
    * of their photos, on any board) — the same units the gallery's filters use,
-   * so "2+" and "Everyone" export exactly what they show.
+   * so an export holds exactly what the view shows.
    */
   const unitOf = (img: (typeof images.results)[number]) => {
     const name = casting ? talentGroupName(img.talent_name, img.original_filename) : null;
@@ -112,9 +121,12 @@ exp.get('/projects/:pid/export', async (c) => {
   // Finals are by unit too: a casting person is in the finals if any of their photos is.
   const finalUnits = new Set(finals.results.map((f) => unitById.get(f.image_id)).filter((u): u is string => !!u));
 
+  const onlyUnits = only && new Set([...only].map((id) => unitById.get(id)).filter((u): u is string => !!u));
+
   const chosen = images.results.filter((img) => {
     if (albumParam && img.album_id !== albumParam) return false;
     const u = unitById.get(img.id)!;
+    if (onlyUnits && !onlyUnits.has(u)) return false;
     if (finalsOnly) return finalUnits.has(u);
     const who = pickers.get(u);
     if (!who) return false;

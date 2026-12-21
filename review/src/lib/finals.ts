@@ -39,6 +39,80 @@ export async function listFinals(
   });
 }
 
+/** A frame taken out of Final selects, as it was: enough to put it back unchanged. */
+export interface RemovedFinal { id: string; by: string | null; at: number }
+
+/** Undoing a removal: put frames back under whoever had added them. Owner only. */
+export async function restoreFinals(env: Env, projectId: string, rows: RemovedFinal[]): Promise<void> {
+  await env.DB.prepare(
+    `INSERT OR IGNORE INTO finals (image_id, project_id, added_by, created_at)
+     SELECT i.id, i.project_id, r.id, json_extract(j.value, '$.at')
+       FROM json_each(?1) j
+       JOIN images i ON i.id = json_extract(j.value, '$.id') AND i.project_id = ?2
+       LEFT JOIN reviewers r ON r.id = json_extract(j.value, '$.by') AND r.project_id = ?2`,
+  )
+    .bind(JSON.stringify(rows), projectId)
+    .run();
+}
+
+export function parseRestoreBody(body: unknown): RemovedFinal[] | null {
+  const rows = (body as { restore?: unknown } | null)?.restore;
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_FINALS_BATCH) return null;
+  const isId = (v: unknown) => typeof v === 'string' && /^[0-9A-Za-z]{10,40}$/.test(v);
+  const ok = rows.every((r: Partial<RemovedFinal> | null) =>
+    !!r && isId(r.id) && (r.by === null || isId(r.by)) && Number.isSafeInteger(r.at));
+  return ok ? (rows as RemovedFinal[]).map(({ id, by, at }) => ({ id, by, at })) : null;
+}
+
+/** Everything others can change while a gallery is open: its finals, picks and people. */
+export interface LiveState {
+  finals: FinalRow[];
+  selectionsByReviewer: Record<string, string[]>;
+  reviewers: Array<{ id: string; name: string; isMe: boolean; count: number; lastSeen?: number; hidden?: boolean }>;
+}
+
+/**
+ * Polled by open galleries. Follows the same visibility rules as buildGallery:
+ * hidden people are left out for everyone but the owner and themselves, and an
+ * album link sees only its album. `since` is the stamp of the last answer: if
+ * nothing changed, only the stamp comes back.
+ */
+export async function liveState(
+  env: Env,
+  o: { projectId: string; viewerId: string; admin: boolean; albumId?: string | null; since?: string },
+): Promise<{ stamp: string; same: true } | ({ stamp: string } & LiveState)> {
+  const [finals, selections, people] = await Promise.all([
+    listFinals(env, o),
+    env.DB.prepare(
+      `SELECT s.reviewer_id, s.image_id FROM selections s JOIN images i ON i.id = s.image_id
+        WHERE s.project_id = ?1 AND (?2 IS NULL OR i.album_id = ?2)
+        ORDER BY s.created_at, s.image_id`,
+    )
+      .bind(o.projectId, o.albumId ?? null)
+      .all<{ reviewer_id: string; image_id: string }>(),
+    env.DB.prepare(`SELECT id, display_name, last_seen_at, hidden FROM reviewers WHERE project_id = ? ORDER BY created_at`)
+      .bind(o.projectId)
+      .all<{ id: string; display_name: string; last_seen_at: number; hidden: number }>(),
+  ]);
+  const seen = people.results.filter((r) => o.admin || !r.hidden || r.id === o.viewerId);
+  const allowed = new Set(seen.map((r) => r.id));
+  const selectionsByReviewer: Record<string, string[]> = {};
+  for (const s of selections.results) {
+    if (allowed.has(s.reviewer_id)) (selectionsByReviewer[s.reviewer_id] ??= []).push(s.image_id);
+  }
+  const reviewers = seen
+    .map((r) => ({
+      id: r.id, name: r.display_name, isMe: r.id === o.viewerId, count: selectionsByReviewer[r.id]?.length ?? 0,
+      ...(o.admin ? { lastSeen: r.last_seen_at, hidden: r.hidden === 1 } : {}),
+    }))
+    .filter((r) => r.isMe || r.count > 0 || o.admin);
+  // "Last active" moves all the time and isn't a change worth sending.
+  const content = JSON.stringify([finals, selectionsByReviewer, reviewers.map((r) => ({ ...r, lastSeen: 0 }))]);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(content));
+  const stamp = [...new Uint8Array(digest).slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join('');
+  return stamp === o.since ? { stamp, same: true } : { stamp, finals, selectionsByReviewer, reviewers };
+}
+
 /** Reads { ids, final } from a request body; null if it isn't one. */
 export function parseFinalsBody(body: unknown): { ids: string[]; final: boolean } | null {
   if (!body || typeof body !== 'object') return null;
@@ -52,12 +126,12 @@ export function parseFinalsBody(body: unknown): { ids: string[]; final: boolean 
 /**
  * Add or take out frames in one statement. Adds only frames of this project
  * (and album, on an album link). Removing: the owner may take out anything;
- * a reviewer only what they added themselves.
+ * a reviewer only what they added themselves. Answers with what was taken out.
  */
 export async function setFinals(
   env: Env,
   o: { projectId: string; reviewerId: string; ids: string[]; final: boolean; albumId?: string | null; anyAdder: boolean },
-): Promise<void> {
+): Promise<RemovedFinal[]> {
   const ids = JSON.stringify(o.ids);
   if (o.final) {
     await env.DB.prepare(
@@ -68,14 +142,17 @@ export async function setFinals(
     )
       .bind(o.reviewerId, Date.now(), o.projectId, ids, o.albumId ?? null)
       .run();
+    return [];
   } else {
-    await env.DB.prepare(
+    const gone = await env.DB.prepare(
       `DELETE FROM finals
         WHERE project_id = ?1 AND image_id IN (SELECT value FROM json_each(?2))
           AND (?3 = 1 OR added_by = ?4)
-          AND (?5 IS NULL OR image_id IN (SELECT id FROM images WHERE album_id = ?5))`,
+          AND (?5 IS NULL OR image_id IN (SELECT id FROM images WHERE album_id = ?5))
+        RETURNING image_id AS id, added_by AS "by", created_at AS "at"`,
     )
       .bind(o.projectId, ids, o.anyAdder ? 1 : 0, o.reviewerId, o.albumId ?? null)
-      .run();
+      .all<RemovedFinal>();
+    return gone.results;
   }
 }

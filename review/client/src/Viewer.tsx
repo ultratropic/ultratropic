@@ -3,6 +3,7 @@ import type { Img } from './Grid';
 import NotesPanel, { pinNumbers, COLORS, type Note, type NoteInput, type NotesApi, type Shape, type Tool } from './NotesPanel';
 import { anchorOf, geometry, HALO, HALO_COLOR, STROKE } from './marks';
 import { ApiError } from './api';
+import { attempt, num } from './ui';
 
 const SWIPE_DISTANCE = 60;   // px: a deliberate horizontal drag
 const SWIPE_VELOCITY = 0.45; // px/ms: or a quick flick
@@ -77,7 +78,7 @@ function ShapeSvg({ s, w, h, px, dim }: { s: Shape; w: number; h: number; px: nu
 }
 
 /**
- * Full-screen review. Keyboard on desktop (arrows, F/Space, Esc, +/−/0, N);
+ * Full-screen review. Keyboard on desktop (arrows, Space, F, Esc, +/−/0, N);
  * swipe, pinch and double-tap on a phone. Either way the point is to move
  * through hundreds of frames without returning to the grid between each one.
  *
@@ -746,7 +747,7 @@ export default function Viewer({
           </button>
         )}
         <span className="viewer-count">
-          {index + 1} / {images.length}
+          {num(index + 1)} / {num(images.length)}
         </span>
         <button
           className="viewer-close"
@@ -922,7 +923,7 @@ export default function Viewer({
       <div className="viewer-pickers" aria-live="polite">
         {img.final && (
           <span className="picker final-by">
-            <span aria-hidden="true">✓</span> Final{img.finalBy ? ` · added by ${img.finalBy}` : ''}
+            <span aria-hidden="true">✓</span> Final selects{img.finalBy ? ` · added by ${img.finalBy === 'You' ? 'you' : img.finalBy}` : ''}
           </span>
         )}
         {pickers.slice(0, shownPickers()).map((name, i) => (
@@ -970,14 +971,14 @@ export default function Viewer({
               onClick={async (e) => {
                 e.stopPropagation();
                 if (!window.confirm(`Delete ${img.filename}? Its selections and notes go with it. This cannot be undone.`)) return;
-                await onDelete(img.id);
+                await attempt('delete the photo', () => onDelete(img.id));
               }}
             >
               Delete image
             </button>
           )}
           <span className="meta hint-keys">
-            {notesOpen ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo · ' : 'Click the photo to pin a note · ') : ''}← → to move · {onToggle ? 'Space to select · ' : ''}{onFinal ? 'F for final · ' : ''}+/− to zoom · Esc to close
+            {notesOpen ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo · ' : 'Click the photo to pin a note · ') : ''}← → to move · {onToggle ? 'Space to select · ' : ''}{onFinal ? 'F for Final selects · ' : ''}+/− to zoom · Esc to close
           </span>
           <span className="meta hint-touch">
             {notesOpen ? (drawing ? 'Draw with one finger · two fingers to zoom and move' : 'Tap the photo to pin a note · pinch to zoom') : (onToggle ? 'Swipe · double-tap to select · pinch to zoom' : 'Swipe · pinch to zoom')}
@@ -989,7 +990,7 @@ export default function Viewer({
               <button
                 className={`final-btn big quiet${img.final ? ' on' : ''}`}
                 aria-pressed={!!img.final}
-                title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy}` : ''}` : 'Add to Final selects'}
+                title={img.final ? `In Final selects${img.finalBy ? ` · added by ${img.finalBy === 'You' ? 'you' : img.finalBy}` : ''}` : 'Add to Final selects'}
                 onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
               >
                 {img.final && (
@@ -997,7 +998,7 @@ export default function Viewer({
                     <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                   </svg>
                 )}
-                {img.final ? 'In final' : 'Add to final'}
+                {img.final ? 'In Final selects' : 'Add to Final selects'}
               </button>
             )}
             {onFinal && onToggle && !heartOnPhoto && <span className="picks-sep" aria-hidden="true" />}

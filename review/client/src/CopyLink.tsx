@@ -1,23 +1,12 @@
 import { useState } from 'react';
+import { copyLink } from './ui';
 
 /** The whole URL, visible, and one click puts it on the clipboard. */
 export default function CopyLink({ url }: { url: string }) {
   const [copied, setCopied] = useState(false);
 
   async function copy() {
-    try {
-      await navigator.clipboard.writeText(url);
-    } catch {
-      // Older Safari, or a page not served over https: fall back to a selection copy.
-      const ta = document.createElement('textarea');
-      ta.value = url;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      ta.remove();
-    }
+    if (!(await copyLink(url))) return;
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   }

@@ -14,7 +14,7 @@ import {
   dropCookie,
 } from '../lib/auth';
 import { buildGallery } from '../lib/gallery';
-import { listFinals, parseFinalsBody, setFinals } from '../lib/finals';
+import { listFinals, liveState, parseFinalsBody, setFinals } from '../lib/finals';
 import { curatedByToken, inCurated, type CuratedLink } from '../lib/curated';
 import type { Env, ReviewerSession, Vars } from '../types';
 
@@ -365,15 +365,15 @@ export function reviewerRoutes(resolve: Resolve) {
   // ---- final selects: one shared list per project. Any named reviewer adds;
   // a reviewer takes out only what they added (the owner, anything). ----
 
-  /** The finals this link can see; polled by the page so changes by others show up. */
+  /** What others may have changed (finals, picks, people); polled by the open page. */
   r.get('/:key/finals', async (c) => {
     const gate = await requireAccess(c);
     if (gate instanceof Response) return gate;
     if (gate.t.curated) return c.json({ error: 'not found' }, 404);
-    const finals = await listFinals(c.env, {
+    return c.json(await liveState(c.env, {
       projectId: gate.t.project.id, viewerId: gate.s.rid, admin: false, albumId: gate.t.album?.id ?? null,
-    });
-    return c.json({ finals });
+      since: c.req.query('since'),
+    }));
   });
 
   /** { ids, final }: add or take out up to 5000 frames; answers with those ids' state now. */
