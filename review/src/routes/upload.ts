@@ -131,14 +131,15 @@ upload.post('/projects/:pid/images', async (c) => {
   // the tiebreak. Filename order is reliable for shoot exports, which are sequential.
   for (const albumId of albumIds) {
     await c.env.DB.prepare(
-      `UPDATE images SET seq = (
-         SELECT rn FROM (
+      // Joined, not looked up per row: that took seconds on an album of thousands.
+      `UPDATE images SET seq = t.rn
+         FROM (
            SELECT id, ROW_NUMBER() OVER (
              ORDER BY COALESCE(capture_time, 0), original_filename
            ) - 1 AS rn
            FROM images WHERE album_id = ?1
-         ) t WHERE t.id = images.id
-       ) WHERE album_id = ?1`,
+         ) t
+        WHERE t.id = images.id AND images.seq <> t.rn`,
     )
       .bind(albumId)
       .run();

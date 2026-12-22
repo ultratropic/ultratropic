@@ -28,6 +28,8 @@ export interface Progress {
 
 const THUMB_EDGE = 400;
 const COMMIT_BATCH = 100;
+/** Record finished photos this often, so closing the tab costs a few seconds' work at most. */
+const COMMIT_EVERY_MS = 2000;
 const DB_NAME = 'review-uploads';
 const STORE = 'completed';
 
@@ -207,13 +209,29 @@ async function run(
   const queue = [...pending];
   const commitBuffer: Array<{ item: UploadFile; image: Record<string, unknown> }> = [];
 
+  let committing = false;
+  let lastCommit = Date.now();
+
   /**
-   * Commit buffered images. A batch that can't be committed goes back in the buffer
-   * for the next attempt; on the last attempt its files are reported as failed
-   * rather than left counted as done.
+   * Commit buffered images, every couple of seconds or sooner if many are waiting.
+   * Only then do they count as done: until the server has recorded a photo, closing
+   * the tab loses it. A batch that can't be committed goes back in the buffer for
+   * the next attempt; on the last attempt its files are reported as failed.
    */
   async function flush(final = false): Promise<void> {
-    while (commitBuffer.length >= (final ? 1 : COMMIT_BATCH)) {
+    if (committing) return;
+    if (!final && commitBuffer.length < COMMIT_BATCH && Date.now() - lastCommit < COMMIT_EVERY_MS) return;
+    committing = true;
+    try {
+      await commitWaiting(final);
+    } finally {
+      committing = false;
+      lastCommit = Date.now();
+    }
+  }
+
+  async function commitWaiting(final: boolean): Promise<void> {
+    for (let first = true; commitBuffer.length >= (final || first ? 1 : COMMIT_BATCH); first = false) {
       const batch = commitBuffer.splice(0, COMMIT_BATCH);
       try {
         await withRetry(() =>
@@ -228,10 +246,11 @@ async function run(
           commitBuffer.unshift(...batch);
           return;
         }
-        progress.done -= batch.length;
         for (const b of batch) fail(b.item, err);
         continue;
       }
+      progress.done += batch.length;
+      onProgress({ ...progress });
       for (const b of batch) {
         await idbPut(db, `${projectId}:${b.image.albumId}:${b.image.filename}`);
       }
@@ -292,7 +311,6 @@ async function run(
             checksum: result.checksum,
           },
         });
-        progress.done++;
       } catch (err) {
         fail(item, err);
       }
