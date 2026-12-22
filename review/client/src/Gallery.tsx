@@ -1533,7 +1533,7 @@ export default function Gallery({
         <button className="side-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
         <Logo width={116} style={{ margin: '4px 0 22px' }} />
         {onBack && (
-          <button className="ghost" onClick={() => {
+          <button className="text-btn side-back" onClick={() => {
             if (uploading && !window.confirm(
               "Photos are still uploading.\n\nThey'll keep going while this tab stays open, but you won't see how it's going. Leave this project?",
             )) return;
@@ -1735,7 +1735,7 @@ export default function Gallery({
         {/* Stays in place, out of sight, while an upload runs: it must survive a look at the photos. */}
         {(mode === 'upload' || uploading || uploadFailed > 0) && (
           <div style={{ maxWidth: 600 }} hidden={mode !== 'upload'}>
-            <h3 style={{ fontSize: 15, fontWeight: 500, margin: '8px 0 16px' }}>Add photos</h3>
+            <h3 style={{ fontSize: 'var(--t-m)', fontWeight: 500, margin: '8px 0 16px' }}>Add photos</h3>
             <Uploader
               projectId={data.project.id}
               projectName={data.project.name}

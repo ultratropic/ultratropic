@@ -4,6 +4,7 @@ import Gallery from './Gallery';
 import Logo from './Logo';
 import { brand } from './brand';
 import { copyLink, num } from './ui';
+import Sheet from './Sheet';
 
 /** No password, a link by email: everyone on the public product, and the internal deployment's other admins. */
 function EmailLogin({ onBack }: { onBack?: () => void }) {
@@ -122,23 +123,30 @@ function NewProject({ onCreated }: { onCreated: (p: { id: string }) => void }) {
     setBusy(false);
   }
 
-  if (!open) {
-    return <button className="ghost" style={{ marginTop: 32 }} onClick={() => setOpen(true)}>Create project</button>;
-  }
+  const close = () => { if (!busy) { setOpen(false); setErr(''); } };
   return (
-    <form onSubmit={create} style={{ marginTop: 32, paddingTop: 24, borderTop: '1px solid var(--line)' }}>
-      <div className="field">
-        <label htmlFor="n">Project name</label>
-        <input id="n" type="text" value={name} autoFocus maxLength={120} onChange={(e) => setName(e.target.value)} />
-      </div>
-      <div className="field">
-        <label htmlFor="p">Password (optional)</label>
-        <input id="p" type="text" value={password} onChange={(e) => setPassword(e.target.value)} />
-      </div>
-      <button disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create'}</button>{' '}
-      <button type="button" className="ghost" onClick={() => { setOpen(false); setErr(''); }}>Cancel</button>
-      {err && <p className="err">{err}</p>}
-    </form>
+    <>
+      <button className="new-project" aria-haspopup="dialog" onClick={() => setOpen(true)}>Create project</button>
+      {open && (
+        <Sheet title="Create project" onClose={close}>
+          <form className="sheet-body details-form" onSubmit={create}>
+            <label>
+              <span>Project name</span>
+              <input type="text" value={name} autoFocus maxLength={120} autoComplete="off" onChange={(e) => setName(e.target.value)} />
+            </label>
+            <label>
+              <span>Password for reviewers (optional)</span>
+              <input type="text" value={password} autoComplete="off" onChange={(e) => setPassword(e.target.value)} />
+            </label>
+            {err && <p className="form-error" role="alert">{err}</p>}
+            <div className="form-actions">
+              <button type="button" className="ghost" disabled={busy} onClick={close}>Cancel</button>
+              <button type="submit" disabled={busy || !name.trim()}>{busy ? 'Creating…' : 'Create'}</button>
+            </div>
+          </form>
+        </Sheet>
+      )}
+    </>
   );
 }
 
@@ -352,6 +360,7 @@ export default function App() {
             )}
           </p>
         </div>
+        <div className="dash-tools">
         {shown.length > 0 && (
           <div className="view-toggle" role="group" aria-label="Layout">
             <button className={layout === 'list' ? 'on' : ''} aria-pressed={layout === 'list'}
@@ -373,6 +382,8 @@ export default function App() {
             </button>
           </div>
         )}
+        {!archive && <NewProject onCreated={(p) => { archiveRef.current = false; setViewing(p.id); }} />}
+        </div>
       </div>
 
       {layout === 'list' && shown.length > 0 && (
@@ -416,7 +427,6 @@ export default function App() {
           {archive ? 'Nothing archived.' : archivedCount > 0 ? 'No active projects. Older ones are in Archive.' : 'Nothing yet.'}
         </p>
       )}
-      {!archive && <NewProject onCreated={(p) => { archiveRef.current = false; setViewing(p.id); }} />}
     </div>
   );
 }

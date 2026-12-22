@@ -78,6 +78,71 @@ function layout(images: Img[], containerWidth: number, caption = 0, target = TAR
   return { rows, total: top };
 }
 
+/** How far under the target a row ideally sits: rows have always been at most the target tall. */
+const IDEAL = 0.88;
+/** What an unfilled last row costs against rows of an uneven height. */
+const GAP_COST = 0.5;
+
+/**
+ * The same justified rows, broken so the last one isn't left with a stray photo:
+ * seven frames become 4 + 3, not 6 + 1. Every way of breaking the list is
+ * weighed: rows should be near the ideal height, and the last one near full.
+ * The last row takes the height of the row above, so the frames line up.
+ */
+export function balancedLayout(images: Img[], containerWidth: number, caption = 0, target = TARGET_ROW_HEIGHT): { rows: Row[]; total: number } {
+  const n = images.length;
+  const ideal = target * IDEAL;
+  const sums = [0];
+  for (const img of images) sums.push(sums[sums.length - 1]! + img.w / img.h);
+  /** Height at which frames i to j (not included) exactly fill the width. */
+  const full = (i: number, j: number) => Math.max(1, (containerWidth - GAP * (j - i - 1)) / (sums[j]! - sums[i]!));
+  // Small photos are harder to judge than big ones, so shrinking a row costs double.
+  const off = (h: number) => Math.log(h / ideal) ** 2 * (h < ideal * 0.9 ? 2 : 1);
+
+  // best[j]: the cheapest way to lay out the first j frames in full rows; from[j]: where its last row starts.
+  const best = [0];
+  const from = [0];
+  for (let j = 1; j <= n; j++) {
+    best[j] = Infinity;
+    from[j] = j - 1;
+    for (let i = j - 1; i >= 0; i--) {
+      const h = full(i, j);
+      // Adding more only makes it smaller still. (One very wide frame alone is always allowed.)
+      if (h < ideal * 0.5 && i < j - 1) break;
+      const cost = best[i]! + off(h);
+      if (cost < best[j]!) { best[j] = cost; from[j] = i; }
+    }
+  }
+
+  // Then the last row, which needn't fill the width.
+  let lastStart = 0;
+  let lastHeight = target;
+  let least = Infinity;
+  for (let i = n - 1; i >= 0; i--) {
+    const fill = full(i, n);
+    if (fill < ideal * 0.5 && i < n - 1) break;
+    const above = i > 0 ? full(from[i]!, i) : target;
+    const h = Math.min(above, fill);
+    const cost = best[i]! + GAP_COST * (1 - h / fill) ** 2 + (h < ideal ? off(h) : 0);
+    if (cost < least) { least = cost; lastStart = i; lastHeight = h; }
+  }
+
+  const breaks: Array<[number, number, number]> = n ? [[lastStart, n, lastHeight]] : [];
+  for (let j = lastStart; j > 0; j = from[j]!) breaks.unshift([from[j]!, j, full(from[j]!, j)]);
+  let top = 0;
+  const rows = breaks.map(([i, j, height]): Row => {
+    // Rounded along the row, not one by one, so a full row ends exactly at the edge.
+    const edge = (k: number) => Math.round((sums[k]! - sums[i]!) * height);
+    const row = {
+      items: images.slice(i, j).map((img, k) => ({ img, w: edge(i + k + 1) - edge(i + k), h: Math.round(height) })),
+      height: Math.round(height), top,
+    };
+    top += row.height + caption + GAP;
+    return row;
+  });
+  return { rows, total: top };
+}
+
 /** Who picked a frame, for the initials beside its heart. */
 export interface Picker { name: string; initials: string; me: boolean }
 
@@ -91,12 +156,11 @@ export function initialsOf(name: string): string {
 }
 
 /**
- * The heart is yours alone: filled and red if you picked the frame, an outline
- * if you didn't. Anyone else's pick shows as their initials beside it in small
+ * The heart is yours alone: filled and red if you picked the frame; if you didn't,
+ * an outline, shown on hover (always on a touch screen). Anyone else's pick shows as their initials beside it in small
  * circles (yours in red), up to three, then "+N".
  */
 function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: string) => void; pickers: Picker[] }) {
-  const n = img.selects ?? 0;
   const names = pickers.map((p) => (p.me ? 'You' : p.name)).join(', ');
   const label = img.mine
     ? `Deselect ${img.filename}${names ? ` (selected by ${names})` : ''}`
@@ -104,7 +168,7 @@ function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: strin
   const showWho = pickers.some((p) => !p.me);
   const shown = pickers.slice(0, 3);
   return (
-    <span className="tile-picks">
+    <span className={`tile-picks${img.mine ? ' mine' : ''}`}>
       {showWho && (
         <span className="who-dots" title={`Selected by ${names}`} aria-hidden="true">
           {shown.map((p, i) => (
@@ -114,7 +178,7 @@ function HeartBadge({ img, onToggle, pickers }: { img: Img; onToggle: (id: strin
         </span>
       )}
       <button
-        className={`heart${img.mine ? ' on' : ''}${n > 0 ? ' picked' : ''}`}
+        className={`heart${img.mine ? ' on' : ''}`}
         aria-pressed={!!img.mine}
         aria-label={label}
         title={names ? `Selected by ${names}` : 'Select'}
@@ -223,7 +287,9 @@ export default function Grid({
   }, [update]);
 
   const { rows, total } = useMemo(
-    () => (width > 0 ? layout(images, width, captionHeight, rowHeight, maxPerRow) : { rows: [], total: 0 }),
+    () => (width <= 0 ? { rows: [], total: 0 }
+      : maxPerRow ? layout(images, width, captionHeight, rowHeight, maxPerRow)
+        : balancedLayout(images, width, captionHeight, rowHeight)),
     [images, width, captionHeight, rowHeight, maxPerRow],
   );
 

@@ -444,7 +444,8 @@ export default function Viewer({
         undoMark();
         return;
       }
-      if (e.key === 'Escape') close(); // unfinished work saves itself
+      if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
+      else if (e.key === 'Escape') close(); // unfinished work saves itself
       else if (e.key === 'ArrowRight') go(index + 1);
       else if (e.key === 'ArrowLeft') go(index - 1);
       else if (e.key === '+' || e.key === '=') zoomAt(zoomRef.current * ZOOM_STEP);
@@ -457,6 +458,17 @@ export default function Viewer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
+
+  /** Owner: the ⋯ menu with what changes the photo itself, kept away from the everyday buttons. */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLSpanElement>(null);
+  useEffect(() => setMenuOpen(false), [img?.id]);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false); };
+    document.addEventListener('pointerdown', onDown, true);
+    return () => document.removeEventListener('pointerdown', onDown, true);
+  }, [menuOpen]);
 
   // Prefetch the next few and the previous one, so moving either way feels instant.
   useEffect(() => {
@@ -969,39 +981,47 @@ export default function Viewer({
                 onClick={(e) => e.stopPropagation()}>Portfolio ↗</a>
             ) : null;
           })()}
-          {onEditDetails && (
-            <button className="text-btn" onClick={(e) => { e.stopPropagation(); onEditDetails(img); }}>
-              Edit details
-            </button>
-          )}
           {onDownload && (
             <button className="text-btn" onClick={(e) => { e.stopPropagation(); onDownload(img); }}>
               Download
             </button>
           )}
-          {onSetCover && (
-            img.id === coverId ? (
-              <span className="meta">Project cover</span>
-            ) : (
-              <button className="text-btn" onClick={(e) => { e.stopPropagation(); onSetCover(img.id); }}>
-                Set as cover
-              </button>
-            )
-          )}
-          {onDelete && (
-            <button
-              className="text-btn danger"
-              onClick={async (e) => {
-                e.stopPropagation();
-                if (!window.confirm(`Delete ${img.filename}? Its selections and notes go with it. This cannot be undone.`)) return;
-                await attempt('delete the photo', () => onDelete(img.id));
-              }}
-            >
-              Delete image
-            </button>
+          {(onEditDetails || onSetCover || onDelete) && (
+            <span className="album-menu viewer-menu" ref={menuRef}>
+              <button className="text-btn album-menu-btn" aria-haspopup="menu" aria-expanded={menuOpen}
+                aria-label="More for this photo" title="More"
+                onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}>⋯</button>
+              {menuOpen && (
+                <span className="album-menu-list up" role="menu">
+                  {onEditDetails && (
+                    <button role="menuitem" onClick={() => { setMenuOpen(false); onEditDetails(img); }}>Edit details</button>
+                  )}
+                  {onSetCover && (
+                    <button role="menuitem" disabled={img.id === coverId} onClick={() => { setMenuOpen(false); onSetCover(img.id); }}>
+                      {img.id === coverId ? 'Project cover ✓' : 'Set as project cover'}
+                    </button>
+                  )}
+                  {onDelete && (
+                    <button
+                      role="menuitem"
+                      className="danger"
+                      onClick={async () => {
+                        setMenuOpen(false);
+                        if (!window.confirm(`Delete ${img.filename}? Its selections and notes go with it. This cannot be undone.`)) return;
+                        await attempt('delete the photo', () => onDelete(img.id));
+                      }}
+                    >
+                      Delete photo
+                    </button>
+                  )}
+                </span>
+              )}
+            </span>
           )}
           <span className="meta hint-keys">
-            {notesOpen ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo · ' : 'Click the photo to pin a note · ') : ''}← → to move · {onToggle ? 'Space to select · ' : ''}{onFinal ? 'F for Final selects · ' : ''}+/− to zoom · Esc to close
+            {notesOpen
+              ? (drawing ? 'Drag on the photo to draw · ⌘Z to undo' : 'Click the photo to pin a note')
+              : `${onToggle ? 'Space to select · ' : ''}${onFinal ? 'F for Final selects · ' : ''}← → to move`}
           </span>
           <span className="meta hint-touch">
             {notesOpen ? (drawing ? 'Draw with one finger · two fingers to zoom and move' : 'Tap the photo to pin a note · pinch to zoom') : (onToggle ? 'Swipe · double-tap to select · pinch to zoom' : 'Swipe · pinch to zoom')}
