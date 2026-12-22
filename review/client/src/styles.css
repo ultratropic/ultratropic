@@ -1,7 +1,8 @@
 :root {
   --bg: #fff;
   --fg: #111;
-  --muted: #888;
+  /* 5.7:1 on white, 4.5:1 on a selected row: small text stays readable. */
+  --muted: #666;
   --line: #e4e4e4;
   --accent: #111;
   /* "Selected": a deep, muted crimson — reads clearly on a photo edge and as a
@@ -742,6 +743,12 @@ button.settings-toggle { width: 100%; }
 .tile:hover .final-btn, .final-btn.on, .final-btn:focus-visible { opacity: 1; }
 .final-btn:hover { background: rgba(0, 0, 0, 0.65); }
 .final-btn.on, .final-btn.on:hover { background: var(--final); }
+/* Phones have no hover, and a control that can't be seen mustn't be tapped by
+   accident: the heart always shows, and downloading is done from full screen. */
+@media (hover: none) {
+  .tile .heart { opacity: 1; }
+  .tile .tile-download { display: none; }
+}
 /* Phones have no hover: only what's in the finals carries the label; add from full screen. */
 @media (hover: none) { .tile .final-btn:not(.on) { display: none; } }
 .final-btn.big {

@@ -273,7 +273,7 @@ export default function App() {
   /** Deletes a project for good: says exactly what goes, then asks for DELETE to be typed. */
   const deleteProject = async (p: Project) => {
     const ok = window.confirm(
-      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${p.image_count} images will be permanently removed, ` +
+      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${num(p.image_count)} images will be permanently removed, ` +
       `along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
       (archive ? '' : '\n\nTo keep it out of the way instead, choose Archive.'),
     );

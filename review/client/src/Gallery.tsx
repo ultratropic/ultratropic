@@ -10,6 +10,7 @@ import Stats from './Stats';
 import CopyLink from './CopyLink';
 import Logo from './Logo';
 import { useNoZoom } from './useNoZoom';
+import type { Progress } from './uploadPipeline';
 import { downloadOne, downloadZip, estimate, save } from './download';
 import NameGate from './NameGate';
 import { attempt, copyLink, num } from './ui';
@@ -237,9 +238,15 @@ export default function Gallery({
   const [shareNote, setShareNote] = useState(arrival.shared && !admin);
   const [copiedAlbum, setCopiedAlbum] = useState<string | null>(null);
   const [mode, setMode] = useState<'browse' | 'upload' | 'stats'>(initialView.stats ? 'stats' : 'browse');
+  const modeRef = useRef(mode);
+  modeRef.current = mode;
   const [filter, setFilter] = useState<Filter>(initialView.filter);
   const restored = useRef(false);
   const holdUpload = useRef(false);
+  /** An upload under way, or finished with failures; it carries on while you look at something else. */
+  const [upload, setUpload] = useState<Progress | null>(null);
+  const uploading = !!upload && upload.phase !== 'done';
+  const uploadFailed = upload?.phase === 'done' ? upload.failedFiles.length : 0;
   const [selectedBy, setSelectedBy] = useState<Record<string, string[]>>({});
   const [sharing, setSharing] = useState<string | null>(null);
   const [dl, setDl] = useState<{ done: number; total: number; label: string; error?: string; doneText?: string } | null>(null);
@@ -513,13 +520,20 @@ export default function Gallery({
     setImages((list) => list.map(patch));
   }, []);
 
-  const inflight = useRef(new Map<string, { chain: Promise<unknown>; seq: number }>());
+  /**
+   * Hearts on their way, per frame. `saved` is what the server is known to hold,
+   * which is what a failure goes back to: with two quick clicks and no connection,
+   * the state before the second click was never saved either.
+   */
+  const inflight = useRef(new Map<string, { chain: Promise<unknown>; seq: number; pending: number; saved: { mine: boolean; selects: number } }>());
   /**
    * Your own changes (hearts and finals) on their way to the server, and a count
    * that moves with every one: a refresh that overlaps any of them is thrown away.
    */
   const changesPending = useRef(0);
   const changesEpoch = useRef(0);
+  /** Which version of others' changes this page has; '' asks for everything again. */
+  const liveStamp = useRef('');
   const toastRef = useRef<(text: string) => void>(() => {});
   const toggleNow = useCallback(
     (id: string) => {
@@ -539,30 +553,35 @@ export default function Gallery({
         });
       };
 
-      const before = { mine: current.mine, selects: current.selects };
+      const last = inflight.current.get(id);
+      const entry = last?.pending ? last
+        : { chain: last?.chain ?? Promise.resolve(), seq: last?.seq ?? 0, pending: 0, saved: { mine: current.mine, selects: current.selects } };
+      entry.pending++;
+      const seq = ++entry.seq;
+      inflight.current.set(id, entry);
       changesPending.current++;
       changesEpoch.current++;
       apply(want, Math.max(0, current.selects + (want ? 1 : -1)));
 
-      const entry = inflight.current.get(id) ?? { chain: Promise.resolve(), seq: 0 };
-      const seq = entry.seq + 1;
-      const isLatest = () => inflight.current.get(id)?.seq === seq;
-      const chain = entry.chain.then(async () => {
+      const isLatest = () => entry.seq === seq;
+      entry.chain = entry.chain.then(async () => {
         try {
           const res = await api<{ selected: boolean; count: number }>(
             `${base}/selections/${id}`,
             { method: want ? 'PUT' : 'DELETE' },
           );
+          entry.saved = { mine: res.selected, selects: res.count };
           if (isLatest()) apply(res.selected, res.count);
         } catch (err) {
-          if (isLatest()) apply(before.mine, before.selects);
+          if (isLatest()) apply(entry.saved.mine, entry.saved.selects);
+          liveStamp.current = ''; // no telling what got through: check with the server next time
           if (!onRemoved(err)) toastRef.current("Couldn't save your heart. Check your connection and try again.");
         } finally {
+          entry.pending--;
           changesPending.current--;
           changesEpoch.current++;
         }
       });
-      inflight.current.set(id, { chain, seq });
     },
     [base, data, onRemoved],
   );
@@ -585,6 +604,8 @@ export default function Gallery({
   const finalQueue = useRef<Promise<unknown>>(Promise.resolve());
   const finalOp = useRef(0);
   const finalLatest = useRef(new Map<string, number>());
+  /** Frames with a change on its way: how many, and what the server is known to hold (what a failure goes back to). */
+  const finalSaved = useRef(new Map<string, { pending: number; state: FinalState }>());
   const [finalToast, setFinalToast] = useState<{ text: string; undo?: () => void; key: number } | null>(null);
   const toastTimer = useRef(0);
   const showFinalToast = useCallback((text: string, undo?: () => void) => {
@@ -612,7 +633,12 @@ export default function Gallery({
     for (const img of imagesRef.current) {
       if (idSet.has(img.id)) before.set(img.id, { final: !!img.final, finalBy: img.finalBy ?? null, finalMine: !!img.finalMine });
     }
-    for (const id of ids) finalLatest.current.set(id, op);
+    for (const id of ids) {
+      finalLatest.current.set(id, op);
+      const s = finalSaved.current.get(id);
+      if (s) s.pending++;
+      else finalSaved.current.set(id, { pending: 1, state: before.get(id) ?? finalState() });
+    }
     if (taken && !want) taken.was = before;
     patchFinals(new Map(ids.map((id) => [id, !want ? finalState()
       : taken?.was.get(id) ?? { final: true, finalBy: 'You', finalMine: true }])));
@@ -631,13 +657,23 @@ export default function Gallery({
           });
           if (!want && taken) taken.rows.push(...(res.removed ?? []));
           const got = new Map(res.finals.map((f) => [f.id, f]));
-          for (const id of chunk) settled.set(id, finalState(got.get(id)));
+          for (const id of chunk) {
+            const state = finalState(got.get(id));
+            settled.set(id, state);
+            const s = finalSaved.current.get(id);
+            if (s) s.state = state;
+          }
         }
         patchFinals(latest(settled));
       } catch (err) {
-        patchFinals(latest(before));
+        patchFinals(latest(new Map(ids.map((id) => [id, finalSaved.current.get(id)?.state ?? finalState()]))));
+        liveStamp.current = '';
         if (!onRemoved(err)) showFinalToast("Couldn't save Final selects. Check your connection and try again.");
       } finally {
+        for (const id of ids) {
+          const s = finalSaved.current.get(id);
+          if (s && --s.pending === 0) finalSaved.current.delete(id);
+        }
         changesPending.current--;
         changesEpoch.current++;
       }
@@ -666,13 +702,13 @@ export default function Gallery({
   useEffect(() => {
     if (!hasData || !finalsOn) return;
     let stopped = false;
-    let stamp = '';
     type Live = { stamp: string; same?: true; finals: FinalRow[]; selectionsByReviewer: Record<string, string[]>; reviewers: Reviewer[] };
     const poll = async () => {
       if (document.visibilityState !== 'visible' || changesPending.current > 0) return;
       const epoch = changesEpoch.current;
+      const since = liveStamp.current;
       try {
-        const res = await api<Live>(`${base}/finals${stamp ? `?since=${stamp}` : ''}`);
+        const res = await api<Live>(`${base}/finals${since ? `?since=${since}` : ''}`);
         if (stopped || res.same || changesPending.current > 0 || epoch !== changesEpoch.current) return;
         const finals = new Map(res.finals.map((f) => [f.id, f]));
         const count = new Map<string, number>();
@@ -688,13 +724,19 @@ export default function Gallery({
         if (next.some((img, i) => img !== imagesRef.current[i])) { imagesRef.current = next; setImages(next); }
         setSelectedBy(res.selectionsByReviewer);
         setData((d) => d && { ...d, reviewers: res.reviewers });
-        stamp = res.stamp;
+        liveStamp.current = res.stamp;
       } catch { /* try again next time */ }
     };
     const t = window.setInterval(() => void poll(), 30_000);
     const onVis = () => void poll();
     document.addEventListener('visibilitychange', onVis);
-    return () => { stopped = true; clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
+    window.addEventListener('online', onVis);
+    return () => {
+      stopped = true;
+      clearInterval(t);
+      document.removeEventListener('visibilitychange', onVis);
+      window.removeEventListener('online', onVis);
+    };
   }, [hasData, finalsOn, base]);
   const startZipRef = useRef<() => Promise<void>>(async () => {});
 
@@ -1197,7 +1239,7 @@ export default function Gallery({
     if (name === null) return;
     const link = window.prompt('Portfolio link (leave empty for none):', img.link ?? '');
     if (link === null) return;
-    const info = window.prompt('Status, e.g. "1st option · Nov 17–18" (leave empty for none):', img.info ?? '');
+    const info = window.prompt('Measurements and features, e.g. "5\'9\" · Size 4 · brown hair" (leave empty for none):', img.info ?? '');
     if (info === null) return;
     const current = groupOf(img as GalleryImg);
     const groupIn = window.prompt('Men, women or kids? (leave empty to go by the board name)', current ?? '');
@@ -1429,8 +1471,12 @@ export default function Gallery({
     <p className="meta" style={{ margin: 0 }}>
       Reviewing as {data.me.name} ·{' '}
       <button className="text-btn" onClick={async () => {
-        await api(`${base}/leave`, { method: 'POST' });
-        location.reload();
+        try {
+          await api(`${base}/leave`, { method: 'POST' });
+          location.reload();
+        } catch {
+          window.alert("Couldn't sign you out. Check your connection and try again.");
+        }
       }}>not you?</button>
     </p>
   ) : (
@@ -1494,7 +1540,14 @@ export default function Gallery({
       >
         <button className="side-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
         <Logo width={116} style={{ margin: '4px 0 22px' }} />
-        {onBack && <button className="ghost" onClick={onBack}>← Projects</button>}
+        {onBack && (
+          <button className="ghost" onClick={() => {
+            if (uploading && !window.confirm(
+              "Photos are still uploading.\n\nThey'll keep going while this tab stays open, but you won't see how it's going. Leave this project?",
+            )) return;
+            onBack();
+          }}>← Projects</button>
+        )}
         <h2 className="side-title">{data.project.name}</h2>
         {albumTitle && <p className="meta" style={{ margin: '0 0 4px' }}>{albumTitle}</p>}
         {viewOnly && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
@@ -1516,8 +1569,11 @@ export default function Gallery({
           <div className="side-actions">
             <button className="side-share closes-menu" aria-haspopup="dialog" onClick={() => setShareOpen(true)}>Share &amp; export</button>
             {(images.length > 0 || mode !== 'upload') && (
-              <button className="ghost closes-menu" onClick={() => setMode(mode === 'upload' ? 'browse' : 'upload')}>
-                {mode === 'upload' ? 'Back to photos' : '+ Add photos'}
+              <button className="ghost closes-menu" onClick={() => setMode(mode === 'upload' ? 'browse' : 'upload')}
+                title={mode !== 'upload' && uploading ? 'See the upload' : undefined}>
+                {mode === 'upload' ? 'Back to photos'
+                  : uploading ? `Uploading ${num(upload!.done)} of ${num(upload!.total - upload!.skipped)}…`
+                    : uploadFailed > 0 ? `${num(uploadFailed)} didn't upload` : '+ Add photos'}
               </button>
             )}
           </div>
@@ -1684,14 +1740,20 @@ export default function Gallery({
       </>}
 
       <main className="main">
-        {mode === 'upload' && (
-          <div style={{ maxWidth: 600 }}>
+        {/* Stays in place, out of sight, while an upload runs: it must survive a look at the photos. */}
+        {(mode === 'upload' || uploading || uploadFailed > 0) && (
+          <div style={{ maxWidth: 600 }} hidden={mode !== 'upload'}>
             <h3 style={{ fontSize: 15, fontWeight: 500, margin: '8px 0 16px' }}>Add photos</h3>
             <Uploader
               projectId={data.project.id}
               projectName={data.project.name}
               previewEdge={data.project.previewEdge}
-              onDone={(failed) => { holdUpload.current = failed > 0; void loadGallery(); }}
+              onProgress={setUpload}
+              onDone={(failed) => {
+                holdUpload.current = failed > 0;
+                if (modeRef.current !== 'upload') showFinalToast(failed > 0 ? `Upload finished · ${num(failed)} didn't make it` : 'Upload finished');
+                void loadGallery();
+              }}
             />
           </div>
         )}
@@ -1764,7 +1826,7 @@ export default function Gallery({
               setShareNote(false);
               setFilter({ kind: 'all' });
               window.scrollTo(0, 0);
-            }}>See all photos</button>
+            }}>{casting ? 'See everyone' : 'See all photos'}</button>
             <button className="text-btn" aria-label="Dismiss" onClick={() => setShareNote(false)}>×</button>
           </div>
         )}
@@ -2064,7 +2126,7 @@ export default function Gallery({
         </div>
       )}
 
-      {(finalToast || (picked.size > 0 && mode === 'browse')) && (
+      {(finalToast || (pickedTiles.length > 0 && mode === 'browse')) && (
         <div className={`float-stack${dl ? ' above-dl' : ''}`}>
           {finalToast && (
             <div className="final-toast" role="status" key={finalToast.key}>
@@ -2074,9 +2136,9 @@ export default function Gallery({
               )}
             </div>
           )}
-          {picked.size > 0 && mode === 'browse' && (
+          {pickedTiles.length > 0 && mode === 'browse' && (
             <div className="pick-bar" role="toolbar" aria-label="Picked photos">
-              <span><strong>{num(picked.size)}</strong> picked</span>
+              <span><strong>{num(pickedTiles.length)}</strong> picked</span>
               {pickedTiles.some((t) => !t.final) ? (
                 <button className="pick-add" onClick={() => { addFinals(pickedTiles.map((t) => t.id)); setPicked(new Set()); }}>
                   Add to Final selects
@@ -2180,12 +2242,12 @@ export default function Gallery({
             {viewKey && (
               <>
                 <h3>View-only link · {shareTarget?.label}</h3>
-                <p className="meta">Just these photos, with nothing to change. For a client who only needs to look.</p>
+                <p className="meta">Opens on these, but the whole project and everyone's selects can be browsed too. Nothing can be changed.</p>
                 {viewTokens[viewKey] ? (
                   <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
                 ) : (
                   <button className="ghost" 
-                    title="A page of just these selects for a client: nothing to click but the photos"
+                    title="A read-only page for a client, opening on these selects"
                     onClick={async () => {
                       await attempt('make the link', async () => {
                         const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {

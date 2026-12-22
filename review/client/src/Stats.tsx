@@ -1,3 +1,5 @@
+import { num } from './ui';
+
 interface Album { id: string; name: string }
 interface Reviewer { id: string; name: string; isMe: boolean; count: number; lastSeen?: number; hidden?: boolean }
 interface Img { id: string; album: number; selects: number }
@@ -70,7 +72,7 @@ export default function Stats({
                 {r.isMe && <span className="meta"> · you</span>}
                 {r.hidden && <span className="meta"> · hidden from reviewers</span>}
               </td>
-              <td className="num">{r.count}</td>
+              <td className="num">{num(r.count)}</td>
               <td className="num meta">{ago(r.lastSeen)}</td>
               <td className="num actions">
                 <button
@@ -108,18 +110,18 @@ export default function Stats({
             {rows.map((r) => (
               <tr key={r.name}>
                 <td>{r.name}</td>
-                <td className="num">{r.total}</td>
-                <td className="num">{r.selected || '—'}</td>
-                <td className="num">{r.final || '—'}</td>
-                {r.per.map((n, i) => <td key={i} className="num">{n || '—'}</td>)}
+                <td className="num">{num(r.total)}</td>
+                <td className="num">{r.selected ? num(r.selected) : '—'}</td>
+                <td className="num">{r.final ? num(r.final) : '—'}</td>
+                {r.per.map((n, i) => <td key={i} className="num">{n ? num(n) : '—'}</td>)}
               </tr>
             ))}
             <tr className="total">
               <td>Total</td>
-              <td className="num">{sum('total')}</td>
-              <td className="num">{sum('selected')}</td>
-              <td className="num">{sum('final')}</td>
-              {active.map((r) => <td key={r.id} className="num">{r.count}</td>)}
+              <td className="num">{num(sum('total'))}</td>
+              <td className="num">{num(sum('selected'))}</td>
+              <td className="num">{num(sum('final'))}</td>
+              {active.map((r) => <td key={r.id} className="num">{num(r.count)}</td>)}
             </tr>
           </tbody>
         </table>

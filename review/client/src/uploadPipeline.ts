@@ -1,4 +1,5 @@
 import type { ResizeRequest, ResizeResult } from './resize.worker';
+import { holdPage } from './ui';
 
 /**
  * One photo to upload. Bytes are fetched on demand via `load`, not held up front:
@@ -119,7 +120,17 @@ async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
   throw lastErr;
 }
 
-export async function uploadFiles(
+/** Uploads photos into a project's albums. The browser asks before closing the tab until it's finished. */
+export async function uploadFiles(...args: Parameters<typeof run>): Promise<Progress> {
+  const release = holdPage();
+  try {
+    return await run(...args);
+  } finally {
+    release();
+  }
+}
+
+async function run(
   projectId: string,
   files: UploadFile[],
   previewEdge: number,

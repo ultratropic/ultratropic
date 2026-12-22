@@ -1,8 +1,9 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { api } from './api';
 import { uploadFiles, type Progress, type UploadFile } from './uploadPipeline';
 import { detectSplits, albumFor, type SplitOption } from './split';
 import { expandZip } from './zip';
+import { num } from './ui';
 import { isJunk, isPhoto, rawMatch, MAYBE_UNSUPPORTED, extOf } from '../../shared/names';
 
 const isZip = (name: string) => /\.zip$/i.test(name);
@@ -59,12 +60,15 @@ export default function Uploader({
   projectName,
   previewEdge,
   onDone,
+  onProgress,
 }: {
   projectId: string;
   projectName: string;
   previewEdge: number;
   /** Called when a run ends, with how many files didn't make it. */
   onDone: (failed: number) => void;
+  /** How the run is going, for the page to show while this panel is out of sight. */
+  onProgress?: (p: Progress | null) => void;
 }) {
   const [staged, setStaged] = useState<UploadFile[] | null>(null);
   const [splits, setSplits] = useState<SplitOption[]>([]);
@@ -73,6 +77,7 @@ export default function Uploader({
   const [skipExisting, setSkipExisting] = useState(true);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [over, setOver] = useState(false);
+  useEffect(() => { onProgress?.(progress); }, [progress]); // eslint-disable-line react-hooks/exhaustive-deps
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   /** Formats (by extension) this browser turned out not to decode, e.g. HEIC in Chrome. */
@@ -210,8 +215,14 @@ export default function Uploader({
       <div>
         <div className="bar"><div style={{ width: `${pct}%` }} /></div>
         <p className="meta">
-          {progress.done} done · {progress.failed} failed · {progress.skipped} already uploaded · {progress.phase}
+          {num(progress.done)} of {num(progress.total - progress.skipped)} uploaded
+          {progress.skipped > 0 && ` · ${num(progress.skipped)} already here`}
+          {progress.failed > 0 && ` · ${num(progress.failed)} failed`}
+          {progress.phase === 'committing' && ' · finishing…'}
         </p>
+        {progress.phase !== 'done' && (
+          <p className="meta">You can look around the project meanwhile. Keep this tab open until it finishes.</p>
+        )}
         {progress.current && <p className="mono" style={{ color: 'var(--muted)' }}>{progress.current}</p>}
         {progress.errors.length > 0 && (
           <div style={{ marginTop: 16 }}>

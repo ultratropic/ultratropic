@@ -39,5 +39,21 @@ export async function attempt(what: string, run: () => Promise<unknown>): Promis
   }
 }
 
+let holds = 0;
+const warnBeforeLeaving = (e: BeforeUnloadEvent) => { e.preventDefault(); };
+/**
+ * While something would be lost by closing the tab (an upload, a long download),
+ * the browser asks first. Returns the function that lets go again.
+ */
+export function holdPage(): () => void {
+  if (holds++ === 0) window.addEventListener('beforeunload', warnBeforeLeaving);
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    if (--holds === 0) window.removeEventListener('beforeunload', warnBeforeLeaving);
+  };
+}
+
 /** 11594 → "11,594". */
 export const num = (n: number) => n.toLocaleString('en-US');

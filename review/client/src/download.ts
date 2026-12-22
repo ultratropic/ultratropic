@@ -11,6 +11,8 @@
  * the next is fetched.
  */
 
+import { holdPage } from './ui';
+
 const JPEG_QUALITY = 0.92;
 /** Finish a ZIP and start the next once it holds this much. */
 const PART_BYTES = 1_000_000_000;
@@ -52,6 +54,24 @@ async function asJpeg(blob: Blob): Promise<Blob> {
   return out;
 }
 
+/**
+ * A name for each photo in the ZIP. Two that would land on the same path (same
+ * name in one album, or X.png beside X.jpg) get " (2)", " (3)": unzipping would
+ * otherwise quietly keep only the last.
+ */
+export function zipPaths(items: ZipItem[]): string[] {
+  const used = new Set<string>();
+  return items.map((item) => {
+    const folder = safeSegment(item.album);
+    const file = jpegName(item.filename);
+    const dot = file.lastIndexOf('.');
+    let path = `${folder}/${file}`;
+    for (let n = 2; used.has(path.toLowerCase()); n++) path = `${folder}/${file.slice(0, dot)} (${n})${file.slice(dot)}`;
+    used.add(path.toLowerCase());
+    return path;
+  });
+}
+
 /** One frame as a JPEG. A dropped connection or a server hiccup is retried: one blip mustn't lose a long download. */
 async function fetchFrame(previewKey: string, signal?: AbortSignal): Promise<Blob> {
   for (let tries = 1; ; tries++) {
@@ -83,7 +103,8 @@ export function save(blob: Blob, filename: string): void {
   document.body.appendChild(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  // Long enough to answer "allow several downloads?", which holds the save until then.
+  setTimeout(() => URL.revokeObjectURL(url), 300_000);
 }
 
 export async function downloadOne(frame: { filename: string; preview: string }): Promise<void> {
@@ -94,12 +115,23 @@ export const safeSegment = (s: string) => s.replace(/[\\/:*?"<>|]+/g, '-').repla
 
 export interface ZipItem { filename: string; preview: string; album: string }
 
-export async function downloadZip(
+/** The browser asks before closing the tab until it's finished. */
+export async function downloadZip(...args: Parameters<typeof run>): Promise<number> {
+  const release = holdPage();
+  try {
+    return await run(...args);
+  } finally {
+    release();
+  }
+}
+
+async function run(
   items: ZipItem[],
   zipName: string,
   onProgress: (done: number, total: number) => void,
   signal: AbortSignal,
 ): Promise<number> {
+  const paths = zipPaths(items);
   let done = 0;
   let next = 0;
   let part = 0;
@@ -131,7 +163,7 @@ export async function downloadZip(
       const i = next++;
       const item = items[i]!;
       const data = await fetchFrame(item.preview, signal);
-      held.set(i, { name: `${safeSegment(item.album)}/${jpegName(item.filename)}`, data });
+      held.set(i, { name: paths[i]!, data });
       bytes += data.size;
       onProgress(++done, items.length);
       if (bytes >= PART_BYTES && done < items.length) await saveHeld(false);
