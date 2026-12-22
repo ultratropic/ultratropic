@@ -938,3 +938,17 @@ button.side-sub.side-toggle { width: 100%; margin-left: 0; font-size: 11px; padd
   .sheet-backdrop { padding: 0; align-items: flex-end; }
   .sheet { max-height: 92vh; border-radius: 12px 12px 0 0; padding-bottom: env(safe-area-inset-bottom); }
 }
+
+/* ---- owner, casting: edit details ---- */
+.details-form label, .details-form fieldset { display: block; margin: 18px 0 0; padding: 0; border: none; text-transform: none; letter-spacing: 0; color: var(--fg); }
+.details-form label > span, .details-form legend { display: block; margin: 0 0 6px; padding: 0; font-size: 13px; color: var(--muted); }
+.details-form input, .details-form textarea { width: 100%; font-size: 15px; padding: 10px 12px; }
+.details-form textarea { display: block; font-family: inherit; resize: vertical; line-height: 1.45; }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; }
+.choices button { padding: 9px 14px; font-size: 14px; background: transparent; color: var(--fg); border: 1px solid var(--line); border-radius: 3px; }
+.choices button:hover { border-color: var(--fg); }
+.choices button.on { background: var(--fg); border-color: var(--fg); color: var(--bg); }
+.form-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 26px; }
+.sheet-body .form-actions .ghost { width: auto; }
+.form-actions button { padding: 11px 22px; font-size: 15px; }
+.form-error { margin: 16px 0 0; font-size: 13px; color: #c0392b; }

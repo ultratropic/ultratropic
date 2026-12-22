@@ -14,10 +14,12 @@ export default function Sheet({ title, sub, onClose, children }: {
     const before = document.activeElement as HTMLElement | null;
     box.current?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') { e.stopPropagation(); closeRef.current(); return; }
+      // The page behind (full screen's arrows, Space and F) mustn't hear any of it.
+      e.stopImmediatePropagation();
+      if (e.key === 'Escape') { closeRef.current(); return; }
       if (e.key !== 'Tab' || !box.current) return;
       // Tab stays inside while it's open.
-      const items = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input')];
+      const items = [...box.current.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input, textarea')];
       const first = items[0];
       const last = items[items.length - 1];
       const at = document.activeElement;

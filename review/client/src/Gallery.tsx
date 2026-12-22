@@ -13,6 +13,7 @@ import { useNoZoom } from './useNoZoom';
 import type { Progress } from './uploadPipeline';
 import { downloadOne, downloadZip, estimate, save } from './download';
 import NameGate from './NameGate';
+import EditDetails, { type Details } from './EditDetails';
 import { attempt, copyLink, num } from './ui';
 import type { ProjectNote } from './retouchSheet';
 import { talentGroupName, talentLabel, groupFromBoard, type TalentGroup } from '../../shared/names';
@@ -94,7 +95,7 @@ interface GalleryData {
   finals?: FinalRow[];
   rows: unknown[][];
   /** View-only links: where the page opens — one person's selects, or (null) everyone's. */
-  view?: { person: string | null };
+  view?: { person: string | null; finals?: boolean };
   /** Casting videos of the people this page shows (src/poster are /i/ keys). */
   videos?: Array<{ id: string; name: string; src: string; poster: string | null; w: number; h: number; duration: number | null; kind?: 'video' | 'photo'; caption?: string | null }>;
   /** Curated links (/c/): titled sections of chosen people, each with its photos' ids. */
@@ -259,6 +260,8 @@ export default function Gallery({
   const [settingsOpen, setSettingsOpen] = useState(false);
   /** Owner: the Share & export window. */
   const [shareOpen, setShareOpen] = useState(false);
+  /** Owner, casting: the photo whose details are being edited. */
+  const [editing, setEditing] = useState<GalleryImg | null>(null);
   /** The other people's selects: folded for reviewers, and for the owner once the list is long (null = decide by the view). */
   const [peopleOpen, setPeopleOpen] = useState<boolean | null>(null);
   /** Sidebar album groups ("Day 1 · Look 01" → under "Day 1"), opened or closed by hand. */
@@ -315,11 +318,11 @@ export default function Gallery({
     setData(d);
     if (d.curated) document.title = d.curated.title ? `${d.curated.title} · ${d.project.name}` : d.project.name;
     if (viewOnly) {
-      document.title = `Selects · ${d.project.name}`;
+      document.title = `${d.view?.finals ? 'Final selects' : 'Selects'} · ${d.project.name}`;
       // First load only: open on the selects the link was made for.
       if (!viewOpened.current) {
         viewOpened.current = true;
-        setFilter(d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
+        setFilter(d.view?.finals ? { kind: 'all' } : d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
       }
     }
     const finals = new Map((d.finals ?? []).map((f) => [f.id, f]));
@@ -516,6 +519,7 @@ export default function Gallery({
   const onNotesChanged = useCallback((imageId: string, all: number, open: number) => {
     const patch = (img: GalleryImg) => (img.id === imageId ? { ...img, notes: all, notesOpen: open } : img);
     if (!imagesRef.current.some((img) => img.id === imageId && (img.notes !== all || img.notesOpen !== open))) return;
+    changesEpoch.current++; // an answer already on its way may be from before this
     imagesRef.current = imagesRef.current.map(patch);
     setImages((list) => list.map(patch));
   }, []);
@@ -696,13 +700,13 @@ export default function Gallery({
   const [dropOver, setDropOver] = useState(false);
   const endDrag = useCallback(() => { dragIds.current = null; setDragCount(0); setDropOver(false); }, []);
 
-  // What others change (Final selects, their hearts, who's here) shows up without a
+  // What others change (Final selects, their hearts and notes, who's here) shows up without a
   // reload: every 30 s, and on coming back to the tab.
   const hasData = !!data;
   useEffect(() => {
     if (!hasData || !finalsOn) return;
     let stopped = false;
-    type Live = { stamp: string; same?: true; finals: FinalRow[]; selectionsByReviewer: Record<string, string[]>; reviewers: Reviewer[] };
+    type Live = { stamp: string; same?: true; finals: FinalRow[]; selectionsByReviewer: Record<string, string[]>; reviewers: Reviewer[]; notes: Array<[string, number, number]> };
     const poll = async () => {
       if (document.visibilityState !== 'visible' || changesPending.current > 0) return;
       const epoch = changesEpoch.current;
@@ -711,14 +715,17 @@ export default function Gallery({
         const res = await api<Live>(`${base}/finals${since ? `?since=${since}` : ''}`);
         if (stopped || res.same || changesPending.current > 0 || epoch !== changesEpoch.current) return;
         const finals = new Map(res.finals.map((f) => [f.id, f]));
+        const noted = new Map(res.notes.map(([id, all, open]) => [id, { all, open }]));
         const count = new Map<string, number>();
         for (const ids of Object.values(res.selectionsByReviewer)) for (const id of ids) count.set(id, (count.get(id) ?? 0) + 1);
         const me = res.reviewers.find((r) => r.isMe)?.id;
         const mine = new Set(me ? res.selectionsByReviewer[me] ?? [] : []);
         const apply = (img: GalleryImg): GalleryImg => {
-          const x = { ...finalState(finals.get(img.id)), selects: count.get(img.id) ?? 0, mine: mine.has(img.id) };
+          const n = noted.get(img.id);
+          const x = { ...finalState(finals.get(img.id)), selects: count.get(img.id) ?? 0, mine: mine.has(img.id), notes: n?.all ?? 0, notesOpen: n?.open ?? 0 };
           return x.final === !!img.final && x.finalBy === (img.finalBy ?? null) && x.finalMine === !!img.finalMine
-            && x.selects === img.selects && x.mine === img.mine ? img : { ...img, ...x };
+            && x.selects === img.selects && x.mine === img.mine
+            && x.notes === (img.notes ?? 0) && x.notesOpen === (img.notesOpen ?? 0) ? img : { ...img, ...x };
         };
         const next = imagesRef.current.map(apply);
         if (next.some((img, i) => img !== imagesRef.current[i])) { imagesRef.current = next; setImages(next); }
@@ -1201,11 +1208,13 @@ export default function Gallery({
   const downloadPhrase =
     filter.kind === 'mine' ? 'my selects'
       : filter.kind === 'any' ? 'all selects'
-        : filter.kind === 'final' ? 'final selects'
+        : filter.kind === 'final' ? 'Final selects'
         : filter.kind === 'notes' ? 'photos with notes'
         : filter.kind === 'dup' ? 'possible duplicates'
           : filter.kind === 'reviewer' ? `${reviewers.find((r) => r.id === filter.id)?.name ?? 'their'}'s selects`
             : 'all photos';
+  /** A client's view-only link to Final selects: nothing but those photos. */
+  const finalsLink = !!data.view?.finals;
   const capitalised = downloadPhrase.charAt(0).toUpperCase() + downloadPhrase.slice(1);
   const canDownload = !viewOnly && (admin || data.project.allowDownloads);
 
@@ -1233,28 +1242,11 @@ export default function Gallery({
     }
   };
 
-  /** Owner, casting: name, portfolio link and status line for one photo. */
-  const editDetails = async (img: { id: string; name?: string | null; filename: string; link?: string | null; info?: string | null }) => {
-    const name = window.prompt('Name:', talentName(img));
-    if (name === null) return;
-    const link = window.prompt('Portfolio link (leave empty for none):', img.link ?? '');
-    if (link === null) return;
-    const info = window.prompt('Measurements and features, e.g. "5\'9\" · Size 4 · brown hair" (leave empty for none):', img.info ?? '');
-    if (info === null) return;
-    const current = groupOf(img as GalleryImg);
-    const groupIn = window.prompt('Men, women or kids? (leave empty to go by the board name)', current ?? '');
-    if (groupIn === null) return;
-    const g = groupIn.trim().toLowerCase().replace(/^(man|male)$/, 'men').replace(/^(woman|female)$/, 'women').replace(/^(kid|child|children)$/, 'kids');
-    if (g && g !== 'men' && g !== 'women' && g !== 'kids') { window.alert('Type men, women or kids, or leave it empty.'); return; }
-    const group = (g || null) as TalentGroup | null;
-    try {
-      await api(`/api/admin/images/${img.id}/details`, {
-        method: 'POST', body: JSON.stringify({ name, link, info, group }),
-      });
-    } catch (err) {
-      window.alert((err as Error).message);
-      return;
-    }
+  /** Owner, casting: name, portfolio link, features and group for one photo. */
+  const saveDetails = async (img: GalleryImg, { name, link, info, group }: Details) => {
+    await api(`/api/admin/images/${img.id}/details`, {
+      method: 'POST', body: JSON.stringify({ name, link, info, group }),
+    });
     const patch = { name: name.trim() || null, link: link.trim() || null, info: info.trim() || null };
     // The group is the person's: every photo with the same name gets it.
     const sameName = (x: GalleryImg) => x.id === img.id || (!!patch.name && talentGroupName(x.name, x.filename) === patch.name.toLowerCase());
@@ -1331,11 +1323,11 @@ export default function Gallery({
     }
   })();
 
-  /** Owner: whose selects a view-only link would show for the current view, if any. */
+  /** Owner: whose selects a view-only link would show for the current view, if any ('final' = Final selects). */
   const viewKey: string | null = !admin || mode !== 'browse' ? null
     : filter.kind === 'mine' ? data.me.id
       : filter.kind === 'reviewer' ? filter.id
-        : filter.kind === 'any' ? 'all' : null;
+        : filter.kind === 'any' ? 'all' : filter.kind === 'final' ? 'final' : null;
 
   /** For the person who opened a shared link: what they were sent. */
   const sharedLabel = (() => {
@@ -1550,7 +1542,7 @@ export default function Gallery({
         )}
         <h2 className="side-title">{data.project.name}</h2>
         {albumTitle && <p className="meta" style={{ margin: '0 0 4px' }}>{albumTitle}</p>}
-        {viewOnly && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
+        {viewOnly && !finalsLink && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
         {admin && data.project.archived && <p className="meta" style={{ margin: '0 0 4px' }}>Archived</p>}
         {!admin && (viewOnly ? <div style={{ height: 16 }} /> : <div className="side-who">{whoLine}</div>)}
         {admin ? (
@@ -1613,7 +1605,7 @@ export default function Gallery({
         {/* Picking what to show starts from everyone again: an agency picked below is cleared. */}
         <nav style={{ marginBottom: 20 }}>
           {([
-            { key: 'all', label: casting ? 'All talent' : 'All photos', n: allTalentCount },
+            { key: 'all', label: finalsLink ? 'Final selects' : casting ? 'All talent' : 'All photos', n: allTalentCount },
             { key: 'mine', label: 'My selects', n: mineCount },
             { key: 'any', label: 'All selects', n: anyCount },
             { key: 'notes', label: 'Notes', n: notesCount, title: 'Photos with retouch notes' },
@@ -2205,7 +2197,7 @@ export default function Gallery({
               of: members.length > 1 ? `photo ${at + 1} of ${members.length}` : null,
             };
           } : undefined}
-          onEditDetails={admin && casting ? editDetails : undefined}
+          onEditDetails={admin && casting ? (img) => setEditing(img as GalleryImg) : undefined}
           notesApi={viewOnly ? undefined : notesApi}
           heartOnPhoto={!!curated}
           workScope={base}
@@ -2220,6 +2212,17 @@ export default function Gallery({
               .sort((a, b) => Number(b.isMe) - Number(a.isMe))
               .map((r) => (r.isMe ? 'You' : r.name));
           })()}
+        />
+      )}
+      {admin && editing && (
+        <EditDetails
+          initial={{
+            name: talentName(editing), link: editing.link ?? '', info: editing.info ?? '',
+            group: (peopleByKey?.get(personKey(editing)) ?? [editing]).map((x) => x.group).find(Boolean) ?? null,
+          }}
+          boardGroup={(peopleByKey?.get(personKey(editing)) ?? [editing]).map((x) => groupFromBoard(data.albums[x.album]?.name)).find(Boolean) ?? null}
+          onSave={(d) => saveDetails(editing, d)}
+          onClose={() => setEditing(null)}
         />
       )}
       {admin && shareOpen && (
@@ -2242,7 +2245,9 @@ export default function Gallery({
             {viewKey && (
               <>
                 <h3>View-only link · {shareTarget?.label}</h3>
-                <p className="meta">Opens on these, but the whole project and everyone's selects can be browsed too. Nothing can be changed.</p>
+                <p className="meta">{viewKey === 'final'
+                  ? 'For a client: only the photos in Final selects, as they are whenever it\'s opened. They can\'t see who picked what, or anything else in the project.'
+                  : 'Opens on these, but the whole project and everyone\'s selects can be browsed too. Nothing can be changed.'}</p>
                 {viewTokens[viewKey] ? (
                   <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
                 ) : (

@@ -319,6 +319,28 @@ export default function Viewer({
     return () => { live = false; };
   }, [notesApi, notesOpen, img?.id, report]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // Others' notes and replies appear while the panel is open. An answer asked for
+  // before one of your own changes went through is stale, and dropped.
+  const notesChange = useRef(0);
+  useEffect(() => {
+    if (!notesApi || !notesOpen || !img) return;
+    const imageId = img.id;
+    let live = true;
+    const t = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || inFlight.current.size > 0) return;
+      const at = notesChange.current;
+      notesApi.list(imageId)
+        .then((list) => {
+          if (!live || at !== notesChange.current || inFlight.current.size > 0) return;
+          setNotesError('');
+          setNotesFor((cur) => (cur?.imageId === imageId && JSON.stringify(cur.list) === JSON.stringify(list) ? cur : { imageId, list }));
+          report(imageId, list);
+        })
+        .catch(() => { /* try again next time */ });
+    }, 15_000);
+    return () => { live = false; clearInterval(t); };
+  }, [notesApi, notesOpen, img?.id, report]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const toggleNotes = useCallback((open?: boolean) => {
     setNotesOpen((v) => {
       const next = open ?? !v;
@@ -400,6 +422,7 @@ export default function Viewer({
 
   /** A changed list for a photo, from any note action. Counts update even if you've moved on. */
   const apply = (imageId: string, list: Note[]) => {
+    notesChange.current++;
     // A late answer for a photo you've left mustn't replace the one on screen.
     setNotesFor((cur) => (cur && imageId !== imgIdRef.current && cur.imageId === imgIdRef.current ? cur : { imageId, list }));
     report(imageId, list);

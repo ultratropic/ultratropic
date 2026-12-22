@@ -5,7 +5,7 @@ import selectionRoutes from './routes/selections';
 import { reviewerRoutes, byProjectSlug, byAlbumToken, byCuratedToken } from './routes/reviewer';
 import { curatedLinksById, curatedAllows } from './lib/curated';
 import viewRoutes from './routes/view';
-import { findViewLink } from './lib/views';
+import { findViewLink, viewAllows } from './lib/views';
 import exportRoutes from './routes/export';
 import authRoutes from './routes/auth';
 import { landing, pricing, terms, privacy, refunds } from './site/pages';
@@ -115,7 +115,7 @@ app.get('/i/:key', async (c) => {
   async function mayFetch(frame: Frame): Promise<boolean> {
     if (viewToken) {
       const link = await findViewLink(c.env, viewToken);
-      return !!link && link.project_id === frame.project_id;
+      return !!link && viewAllows(c.env, link, frame);
     }
     const ownsIt = !!ownerSession && frame.workspace_id === ownerSession.wid &&
       !!(await c.env.DB.prepare(`SELECT 1 FROM members WHERE workspace_id = ? AND user_id = ?`)

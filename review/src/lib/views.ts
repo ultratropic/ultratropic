@@ -17,6 +17,9 @@ export interface ViewLink {
   reviewer_name: string | null;
 }
 
+/** In place of a reviewer's id: the link shows the project's Final selects, and only those. */
+export const FINALS_LINK = 'final';
+
 export const VIEW_TOKEN = /^[A-Za-z0-9]{24,64}$/;
 
 export async function findViewLink(env: Env, token: string | undefined): Promise<ViewLink | null> {
@@ -32,9 +35,35 @@ export async function findViewLink(env: Env, token: string | undefined): Promise
     .bind(token)
     .first<ViewLink & { status: string }>();
   if (!row || row.status !== 'active') return null;
+  if (row.reviewer_id === FINALS_LINK) return row;
   // A link to someone's selects ends when that person is removed.
   if (row.reviewer_id && row.reviewer_name === null) return null;
   return row;
+}
+
+/** What a Final selects link holds: a photo in a shoot, a person (any of their photos is final) in a casting. */
+async function finalUnits(env: Env, link: ViewLink): Promise<(f: { id: string; talent_name: string | null; original_filename: string }) => boolean> {
+  const { results } = await env.DB.prepare(
+    `SELECT i.id, i.talent_name, i.original_filename FROM finals f JOIN images i ON i.id = f.image_id WHERE f.project_id = ?`,
+  )
+    .bind(link.project_id)
+    .all<{ id: string; talent_name: string | null; original_filename: string }>();
+  const unit = (f: { id: string; talent_name: string | null; original_filename: string }) =>
+    (link.kind === 'casting' ? talentGroupName(f.talent_name, f.original_filename) : null) ?? `photo:${f.id}`;
+  const units = new Set(results.map(unit));
+  return (f) => units.has(unit(f));
+}
+
+/** May this view-only link load this photo? Most show the whole project; a Final selects link only the finals. */
+export async function viewAllows(
+  env: Env, link: ViewLink, frame: { id: string; project_id: string; talent_name: string | null; original_filename: string },
+): Promise<boolean> {
+  if (link.project_id !== frame.project_id) return false;
+  if (link.reviewer_id !== FINALS_LINK) return true;
+  if (link.kind !== 'casting') {
+    return !!(await env.DB.prepare(`SELECT 1 FROM finals WHERE image_id = ? AND project_id = ?`).bind(frame.id, link.project_id).first());
+  }
+  return (await finalUnits(env, link))(frame);
 }
 
 /**
@@ -43,7 +72,8 @@ export async function findViewLink(env: Env, token: string | undefined): Promise
  * everyone not hidden — but no notes, brief, emails, links or downloads.
  */
 export async function viewPayload(env: Env, link: ViewLink, token: string) {
-  const [albumsRes, imagesRes, picksRes] = await Promise.all([
+  const finalsOnly = link.reviewer_id === FINALS_LINK;
+  const [albumsRes, imagesRes, picksRes, inFinals] = await Promise.all([
     env.DB.prepare(`SELECT id, name FROM albums WHERE project_id = ? ORDER BY seq`)
       .bind(link.project_id)
       .all<{ id: string; name: string }>(),
@@ -69,8 +99,9 @@ export async function viewPayload(env: Env, link: ViewLink, token: string) {
     )
       .bind(link.project_id, link.reviewer_id)
       .all<{ rid: string; display_name: string; image_id: string }>(),
+    finalsOnly ? finalUnits(env, link) : null,
   ]);
-  const shown = imagesRes.results;
+  const shown = inFinals ? imagesRes.results.filter(inFinals) : imagesRes.results;
   const casting = link.kind === 'casting';
 
   // The boards that hold something, in their usual order.
@@ -95,7 +126,8 @@ export async function viewPayload(env: Env, link: ViewLink, token: string) {
   const alias = new Map<string, string>();
   const reviewers: Array<{ id: string; name: string; isMe: false; count: number }> = [];
   const selectionsByReviewer: Record<string, string[]> = {};
-  for (const p of picksRes.results) {
+  // The final list is the answer; who voted for what along the way isn't the client's business.
+  for (const p of finalsOnly ? [] : picksRes.results) {
     if (!shownIds.has(p.image_id)) continue;
     // The link's own person always shows, even if hidden from reviewers in the app.
     let a = alias.get(p.rid);
@@ -120,7 +152,7 @@ export async function viewPayload(env: Env, link: ViewLink, token: string) {
     },
     me: { id: '', name: '' },
     // Where the page opens: this person's selects, or (null) everyone's.
-    view: { person: link.reviewer_id ? alias.get(link.reviewer_id) ?? null : null },
+    view: { person: link.reviewer_id ? alias.get(link.reviewer_id) ?? null : null, ...(finalsOnly ? { finals: true } : {}) },
     albums: albums.map((a) => ({ id: a.id, name: a.name, slug: '' })),
     reviewers,
     selectionsByReviewer,

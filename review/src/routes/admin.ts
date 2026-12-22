@@ -4,6 +4,7 @@ import { hashPassword, timingSafeEqual } from '../lib/crypto';
 import { issueOwnerCookie, clearAdminCookie, overLimit, visitor } from '../lib/auth';
 import { owner } from '../lib/owner';
 import { INTERNAL_OWNER, INTERNAL_WORKSPACE } from '../types';
+import { FINALS_LINK } from '../lib/views';
 import type { Env, Vars } from '../types';
 
 const admin = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -258,7 +259,7 @@ admin.post('/projects/:pid/view-link', async (c) => {
   const pid = c.req.param('pid');
   const body = await c.req.json<{ reviewerId?: string | null; rotate?: boolean }>().catch(() => ({}) as { reviewerId?: string | null; rotate?: boolean });
   const rid = body.reviewerId ?? null;
-  if (rid !== null) {
+  if (rid !== null && rid !== FINALS_LINK) {
     if (typeof rid !== 'string') return c.json({ error: 'reviewerId: string or null' }, 400);
     const r = await c.env.DB.prepare(`SELECT 1 FROM reviewers WHERE id = ? AND project_id = ?`).bind(rid, pid).first();
     if (!r) return c.json({ error: 'reviewer not found' }, 404);
