@@ -321,7 +321,7 @@ export default function Uploader({
 
         {rawCollisions.length > 0 && (
           <div className="notice">
-            <strong>{rawCollisions.length} {rawCollisions.length === 1 ? 'frame has' : 'frames have'} more than one JPEG.</strong>{' '}
+            <strong>{num(rawCollisions.length)} {rawCollisions.length === 1 ? 'photo has' : 'photos have'} more than one JPEG.</strong>{' '}
             These are different files that point at the same RAW in Capture One:
             {rawCollisions.slice(0, 4).map((g) => (
               <div key={g[0]} className="mono" style={{ marginTop: 6 }}>{g.join('  ·  ')}</div>

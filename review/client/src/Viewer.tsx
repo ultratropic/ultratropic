@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Img } from './Grid';
 import Photo from './Photo';
+import Menu from './Menu';
 import NotesPanel, { pinNumbers, COLORS, type Note, type NoteInput, type NotesApi, type Shape, type Tool } from './NotesPanel';
 import { anchorOf, geometry, HALO, HALO_COLOR, STROKE } from './marks';
 import { ApiError } from './api';
@@ -445,8 +446,7 @@ export default function Viewer({
         undoMark();
         return;
       }
-      if (e.key === 'Escape' && menuOpen) setMenuOpen(false);
-      else if (e.key === 'Escape') close(); // unfinished work saves itself
+      if (e.key === 'Escape') close(); // unfinished work saves itself
       else if (e.key === 'ArrowRight') go(index + 1);
       else if (e.key === 'ArrowLeft') go(index - 1);
       else if (e.key === '+' || e.key === '=') zoomAt(zoomRef.current * ZOOM_STEP);
@@ -459,17 +459,6 @@ export default function Viewer({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   });
-
-  /** Owner: the ⋯ menu with what changes the photo itself, kept away from the everyday buttons. */
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLSpanElement>(null);
-  useEffect(() => setMenuOpen(false), [img?.id]);
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: PointerEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false); };
-    document.addEventListener('pointerdown', onDown, true);
-    return () => document.removeEventListener('pointerdown', onDown, true);
-  }, [menuOpen]);
 
   // Prefetch the next few and the previous one, so moving either way feels instant.
   useEffect(() => {
@@ -489,6 +478,17 @@ export default function Viewer({
       document.body.style.overflow = prevBody;
       html.style.overflow = prevHtml;
     };
+  }, []);
+
+  // While it's open the page behind can't be reached, by Tab or a screen reader. What
+  // opens later over it (a window, a message with Undo) isn't part of that page.
+  const root = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const behind = [...(root.current?.parentElement?.children ?? [])]
+      .filter((el) => el !== root.current && !el.matches('.float-stack, .dl-toast') && !el.hasAttribute('inert'));
+    for (const el of behind) el.setAttribute('inert', '');
+    root.current?.focus();
+    return () => { for (const el of behind) el.removeAttribute('inert'); };
   }, []);
 
   if (!img) return null;
@@ -741,6 +741,11 @@ export default function Viewer({
 
   return (
     <div
+      ref={root}
+      role="dialog"
+      aria-modal="true"
+      aria-label={talent ? talent(img).name : img.filename}
+      tabIndex={-1}
       className={`viewer${notesOpen ? ' with-notes' : ''}`}
       onClickCapture={(e) => {
         // A swipe, pan or double-tap must not also count as a click that closes the viewer.
@@ -987,36 +992,27 @@ export default function Viewer({
             </button>
           )}
           {(onEditDetails || onSetCover || onDelete) && (
-            <span className="album-menu viewer-menu" ref={menuRef}>
-              <button className="text-btn album-menu-btn" aria-haspopup="menu" aria-expanded={menuOpen}
-                aria-label="More for this photo" title="More"
-                onClick={(e) => { e.stopPropagation(); setMenuOpen((v) => !v); }}>⋯</button>
-              {menuOpen && (
-                <span className="album-menu-list up" role="menu">
+            <Menu key={img.id} label="More for this photo" className="viewer-menu" up>
+              {(close) => (
+                <>
                   {onEditDetails && (
-                    <button role="menuitem" onClick={() => { setMenuOpen(false); onEditDetails(img); }}>Edit details</button>
+                    <button role="menuitem" onClick={() => { close(); onEditDetails(img); }}>Edit details</button>
                   )}
                   {onSetCover && (
-                    <button role="menuitem" disabled={img.id === coverId} onClick={() => { setMenuOpen(false); onSetCover(img.id); }}>
+                    <button role="menuitem" disabled={img.id === coverId} onClick={() => { close(); onSetCover(img.id); }}>
                       {img.id === coverId ? 'Project cover ✓' : 'Set as project cover'}
                     </button>
                   )}
                   {onDelete && (
-                    <button
-                      role="menuitem"
-                      className="danger"
-                      onClick={async () => {
-                        setMenuOpen(false);
-                        if (!window.confirm(`Delete ${img.filename}? Its selections and notes go with it. This cannot be undone.`)) return;
-                        await attempt('delete the photo', () => onDelete(img.id));
-                      }}
-                    >
-                      Delete photo
-                    </button>
+                    <button role="menuitem" className="danger" onClick={async () => {
+                      close();
+                      if (!window.confirm(`Delete ${img.filename}? Its selects and notes go with it. This cannot be undone.`)) return;
+                      await attempt('delete the photo', () => onDelete(img.id));
+                    }}>Delete photo</button>
                   )}
-                </span>
+                </>
               )}
-            </span>
+            </Menu>
           )}
           <span className="meta hint-keys">
             {notesOpen

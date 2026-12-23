@@ -14,8 +14,9 @@ import { useNoZoom } from './useNoZoom';
 import type { Progress } from './uploadPipeline';
 import { downloadOne, downloadZip, estimate, save } from './download';
 import NameGate from './NameGate';
+import Menu, { CopyItem } from './Menu';
 import EditDetails, { type Details } from './EditDetails';
-import { attempt, copyLink, num } from './ui';
+import { attempt, num, smooth } from './ui';
 import type { ProjectNote } from './retouchSheet';
 import { talentGroupName, talentLabel, groupFromBoard, type TalentGroup } from '../../shared/names';
 
@@ -240,7 +241,6 @@ export default function Gallery({
     return { shared: q.get('shared') === '1', album: q.get('album') };
   });
   const [shareNote, setShareNote] = useState(arrival.shared && !admin);
-  const [copiedAlbum, setCopiedAlbum] = useState<string | null>(null);
   const [mode, setMode] = useState<'browse' | 'upload' | 'stats'>(initialView.stats ? 'stats' : 'browse');
   const modeRef = useRef(mode);
   modeRef.current = mode;
@@ -269,18 +269,6 @@ export default function Gallery({
   const [peopleOpen, setPeopleOpen] = useState<boolean | null>(null);
   /** Sidebar album groups ("Day 1 · Look 01" → under "Day 1"), opened or closed by hand. */
   const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
-  /** Owner: which album's ⋯ menu (copy link, private link, delete) is open. */
-  const [albumMenu, setAlbumMenu] = useState<string | null>(null);
-  useEffect(() => {
-    if (!albumMenu) return;
-    const onDown = (e: Event) => {
-      if (!(e.target as HTMLElement | null)?.closest?.('.album-menu')) setAlbumMenu(null);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setAlbumMenu(null); };
-    document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
-  }, [albumMenu]);
   /** Casting: narrow the view to names containing this. */
   const [query, setQuery] = useState('');
   const [editingBrief, setEditingBrief] = useState<string | null>(null);
@@ -1117,6 +1105,19 @@ export default function Gallery({
     else if (openIndex > viewerList.length - 1) setOpenIndex(viewerList.length - 1);
   }, [viewerList.length, openIndex, closeViewer]);
 
+  // Closing full screen puts the keyboard on the photo you were at, not back at the top of the page.
+  const lastOpen = useRef<GalleryImg | null>(null);
+  useEffect(() => {
+    if (openIndex !== null) { lastOpen.current = (viewerList[openIndex] as GalleryImg | undefined) ?? lastOpen.current; return; }
+    const img = lastOpen.current;
+    lastOpen.current = null;
+    if (!img) return;
+    // In a casting the tile is the person's, under one of their photos.
+    const ids = [img.id, ...(peopleByKey?.get(personKey(img)) ?? []).map((x) => x.id)];
+    const tile = ids.map((id) => document.querySelector<HTMLElement>(`[data-tile="${id}"]`)).find(Boolean);
+    tile?.focus({ preventScroll: true });
+  }, [openIndex, viewerList]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Highlight whichever album heading is nearest the top of the viewport.
   useEffect(() => {
     const onScroll = () => {
@@ -1154,7 +1155,7 @@ export default function Gallery({
     };
     // Browsers press a focused button on Space's release; cancel that too.
     const onKeyUp = (e: KeyboardEvent) => {
-      if (openIndex !== null && e.key === ' ' && !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) e.preventDefault();
+      if (openIndex !== null && e.key === ' ' && !(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"], .sheet, [role="menu"]')) e.preventDefault();
     };
     window.addEventListener('keydown', onKey);
     window.addEventListener('keyup', onKeyUp);
@@ -1380,52 +1381,27 @@ export default function Gallery({
 
   /** Copy link, private link and delete for one album, behind a ⋯ (an album's header, or the agency picked in a casting). */
   const albumActions = (album: GalleryData['albums'][number], i: number) => (
-    <span className="album-menu">
-      <button
-        className="text-btn album-menu-btn"
-        aria-label={`${album.name}: links and delete`}
-        aria-haspopup="menu"
-        aria-expanded={albumMenu === album.id}
-        onClick={() => setAlbumMenu(albumMenu === album.id ? null : album.id)}
-      >
-        ⋯
-      </button>
-      {albumMenu === album.id && (
-        <span className="album-menu-list" role="menu">
+    <Menu label={`${album.name}: links and delete`}>
+      {(close) => (
+        <>
           {shareBase && (
-            <button
-              role="menuitem"
-              title="The full project, opened at this album"
-              onClick={async () => {
-                if (!(await copyLink(`${shareBase}?album=${album.slug}&shared=1`))) return;
-                setCopiedAlbum(album.id);
-                setTimeout(() => {
-                  setCopiedAlbum((c) => (c === album.id ? null : c));
-                  setAlbumMenu((m) => (m === album.id ? null : m));
-                }, 900);
-              }}
-            >
-              {copiedAlbum === album.id ? 'Copied' : 'Copy link'}
-            </button>
+            <CopyItem url={`${shareBase}?album=${album.slug}&shared=1`} hint="The whole project, opened at this album" close={close} />
           )}
-          <button
-            role="menuitem"
-            title="A link to this album only, optionally with its own password"
-            onClick={() => { setAlbumMenu(null); setSharing(sharing === album.id ? null : album.id); }}
-          >
+          <button role="menuitem" onClick={() => { close(); setSharing(sharing === album.id ? null : album.id); }}>
             {sharing === album.id ? 'Hide private link' : 'Private link'}
+            <span className="meta">This album only, with its own password if you like</span>
           </button>
           <button role="menuitem" className="danger" onClick={async () => {
-            setAlbumMenu(null);
+            close();
             const n = images.filter((x) => x.album === i).length;
-            if (!window.confirm(`Delete album "${album.name}" and its ${n} images, with their selects and notes? This cannot be undone.`)) return;
+            if (!window.confirm(`Delete album "${album.name}" and its ${num(n)} ${n === 1 ? 'photo' : 'photos'}, with their selects and notes? This cannot be undone.`)) return;
             if (!(await attempt('delete the album', () => api(`/api/admin/albums/${album.id}`, { method: 'DELETE' })))) return;
             setAgency(null);
             void loadGallery();
           }}>Delete album</button>
-        </span>
+        </>
       )}
-    </span>
+    </Menu>
   );
 
   /**
@@ -1446,7 +1422,7 @@ export default function Gallery({
   })();
   /** An album's count, with your own picks marked as such: "♥ 2 · 228". */
   const totalLabel = (t: { n: number; mine: number }) => (t.mine > 0
-    ? <span title={`${num(t.mine)} picked by you, of ${num(t.n)}`}><span className="mine-n">♥ {num(t.mine)}</span> · {num(t.n)}</span>
+    ? <span title={`${num(t.mine)} selected by you, of ${num(t.n)}`}><span className="mine-n">♥ {num(t.mine)}</span> · {num(t.n)}</span>
     : num(t.n));
   const albumLink = (i: number, label: string) => {
     const a = data.albums[i]!;
@@ -1456,7 +1432,7 @@ export default function Gallery({
     return (
       <button
         key={a.id}
-        className={`side-link${activeAlbum === i && mode === 'browse' ? ' active' : ''}`}
+        className={`side-link${activeAlbum === i && mode === 'browse' ? ' active' : ''}`} aria-current={(activeAlbum === i && mode === 'browse') || undefined}
         title={label !== a.name ? a.name : undefined}
         onClick={() => {
           setMode('browse');
@@ -1468,7 +1444,7 @@ export default function Gallery({
             const el = sectionRefs.current[i];
             if (!el) return;
             const far = Math.abs(el.getBoundingClientRect().top) > window.innerHeight * 2;
-            el.scrollIntoView({ behavior: far ? 'auto' : 'smooth', block: 'start' });
+            el.scrollIntoView({ behavior: far ? 'auto' : smooth(), block: 'start' });
           }));
         }}
       >
@@ -1624,9 +1600,8 @@ export default function Gallery({
           <div className="final-wrap">
             {/* The shared bucket. While a tile is dragged, the whole sidebar becomes its drop area. */}
             <button
-              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}`}
+              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'final' && mode !== 'stats') || undefined}
               aria-label={`Final selects, ${finalCount}`}
-              title="The list everyone agrees on. Drag photos here; ⌘- or shift-click picks several."
               onClick={() => { setFilter({ kind: 'final' }); setAgency(null); setMode('browse'); }}
             >
               <span className="final-dot" aria-hidden="true" />
@@ -1635,13 +1610,13 @@ export default function Gallery({
             </button>
             {finalCount === 0 && (
               <>
-                <p className="meta final-hint">Hearts are your own picks. This is the list everyone agrees on.</p>
-                <p className="meta final-hint hint-keys">Drag photos here. ⌘- or shift-click picks several.</p>
+                <p className="meta final-hint">Hearts are your own selects. This is the list everyone agrees on.</p>
+                <p className="meta final-hint hint-keys">Drag photos here. ⌘- or shift-click highlights several.</p>
               </>
             )}
           </div>
         )}
-        <label>Show</label>
+        <h3 className="side-head">Show</h3>
         {/* Picking what to show starts from everyone again: an agency picked below is cleared. */}
         <nav style={{ marginBottom: 20 }}>
           {([
@@ -1659,7 +1634,7 @@ export default function Gallery({
               key={f.key}
               title={'title' in f ? f.title : undefined}
               aria-label={'title' in f ? `${f.title}, ${f.n}` : undefined}
-              className={`side-link${filter.kind === f.key && mode !== 'stats' ? ' active' : ''}`}
+              className={`side-link${filter.kind === f.key && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === f.key && mode !== 'stats') || undefined}
               onClick={() => { setFilter({ kind: f.key }); setAgency(null); setMode('browse'); }}
             >
               <span className="side-name">{f.label}</span>
@@ -1676,7 +1651,7 @@ export default function Gallery({
           {peopleShown && listedPeople.map((r) => (
             <button
               key={r.id}
-              className={`side-link${filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats' ? ' active' : ''}`}
+              className={`side-link${filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats') || undefined}
               onClick={() => { setFilter({ kind: 'reviewer', id: r.id }); setAgency(null); setMode('browse'); }}
             >
               <span className="side-name">
@@ -1688,7 +1663,7 @@ export default function Gallery({
           ))}
         </nav>
 
-        <label>{casting ? 'Agencies' : 'Albums'}</label>
+        <h3 className="side-head">{casting ? 'Agencies' : 'Albums'}</h3>
         <nav>
           {casting && agencies.map((ag) => {
             // People across the agency's boards (someone on two of them counts once).
@@ -1704,7 +1679,7 @@ export default function Gallery({
             return (
               <button
                 key={ag.label}
-                className={`side-link${agency === ag.label && mode === 'browse' ? ' active' : ''}`}
+                className={`side-link${agency === ag.label && mode === 'browse' ? ' active' : ''}`} aria-current={(agency === ag.label && mode === 'browse') || undefined}
                 aria-pressed={agency === ag.label}
                 title={ag.albums.length > 1 ? ag.albums.map((i) => data.albums[i]!.name).join(', ') : undefined}
                 onClick={() => {
@@ -1745,14 +1720,14 @@ export default function Gallery({
             {(
               <nav className="side-tools">
                 <button
-                  className={`side-link${mode === 'stats' ? ' active' : ''}`}
+                  className={`side-link${mode === 'stats' ? ' active' : ''}`} aria-current={(mode === 'stats') || undefined}
                   onClick={() => setMode(mode === 'stats' ? 'browse' : 'stats')}
                 >
                   <span className="side-name">People &amp; stats</span>
                 </button>
                 {!casting && dupCount > 0 && (
                   <button
-                    className={`side-link${filter.kind === 'dup' && mode !== 'stats' ? ' active' : ''}`}
+                    className={`side-link${filter.kind === 'dup' && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'dup' && mode !== 'stats') || undefined}
                     onClick={() => { setFilter({ kind: 'dup' }); setMode('browse'); }}
                     title="Different files that point at the same RAW, or the same file uploaded twice"
                   >
@@ -1871,7 +1846,7 @@ export default function Gallery({
         )}
         {mode === 'browse' && filter.kind === 'dup' && visible.length > 0 && (
           <p className="meta" style={{ margin: '4px 0 16px', maxWidth: 640 }}>
-            Frames that would match the same RAW in Capture One (e.g. <span className="mono">X.jpg</span> and{' '}
+            Photos that would match the same RAW in Capture One (e.g. <span className="mono">X.jpg</span> and{' '}
             <span className="mono">X 1.jpg</span>), or the same file uploaded twice. Delete the copy you don't want.
           </p>
         )}
@@ -1909,13 +1884,13 @@ export default function Gallery({
               {out.length > 0 ? (
                 <button className="final-all" onClick={() => { addFinals(out.map((t) => t.id)); if (n > 0) setPicked(new Set()); }}>
                   <span className="final-dot" aria-hidden="true" />
-                  {n > 0 ? `Add ${num(out.length)} picked to Final selects`
+                  {n > 0 ? `Add ${num(out.length)} highlighted to Final selects`
                     : out.length === tiles.length ? `Add ${whose} (${num(out.length)}) to Final selects`
                       : `Add the ${num(out.length)} of ${whose} not in Final selects yet`}
                 </button>
               ) : (
                 <span className="meta final-all-done"><span className="final-dot" aria-hidden="true" />
-                  {n > 0 ? `All ${num(n)} picked are in Final selects` : `All of ${whose} (${num(tiles.length)}) are in Final selects`}
+                  {n > 0 ? `All ${num(n)} highlighted are in Final selects` : `All of ${whose} (${num(tiles.length)}) are in Final selects`}
                 </span>
               )}
             </div>
@@ -1982,7 +1957,7 @@ export default function Gallery({
                 </h3>
                 <span className="meta">
                   {num(list.length)} {list.length === 1 ? 'person' : 'people'}
-                  {mineHere > 0 && ` · ${num(mineHere)} picked by you`}
+                  {mineHere > 0 && ` · ${num(mineHere)} selected by you`}
                 </span>
                 {agency !== null ? (
                   <span className="section-actions">
@@ -2096,8 +2071,8 @@ export default function Gallery({
               <header className="section-head">
                 <h3>{album.name}</h3>
                 <span className="meta">
-                  {num(list.length)} {list.length === 1 ? 'image' : 'images'}
-                  {mineHere > 0 && ` · ${num(mineHere)} picked by you`}
+                  {num(list.length)} {list.length === 1 ? 'photo' : 'photos'}
+                  {mineHere > 0 && ` · ${num(mineHere)} selected by you`}
                 </span>
                 {admin && (
                   <span className="section-actions">
@@ -2179,8 +2154,8 @@ export default function Gallery({
             </div>
           )}
           {pickedTiles.length > 0 && mode === 'browse' && (
-            <div className="pick-bar" role="toolbar" aria-label="Picked photos">
-              <span><strong>{num(pickedTiles.length)}</strong> picked</span>
+            <div className="pick-bar" role="toolbar" aria-label="Highlighted photos">
+              <span><strong>{num(pickedTiles.length)}</strong> highlighted</span>
               {pickedTiles.some((t) => !t.final) ? (
                 <button className="pick-add" onClick={() => { addFinals(pickedTiles.map((t) => t.id)); setPicked(new Set()); }}>
                   Add to Final selects
@@ -2191,7 +2166,7 @@ export default function Gallery({
                   Take out
                 </button>
               )}
-              <button className="text-btn" onClick={() => setPicked(new Set())} title="Esc">Clear</button>
+              <button className="text-btn" onClick={() => setPicked(new Set())}>Clear<span className="hint-keys"> (Esc)</span></button>
             </div>
           )}
         </div>
@@ -2296,7 +2271,7 @@ export default function Gallery({
               <>
                 <h3>View-only link · {shareTarget?.label}</h3>
                 <p className="meta">{viewKey === 'final'
-                  ? 'For a client: only the photos in Final selects, as they are whenever it\'s opened. They can\'t see who picked what, or anything else in the project.'
+                  ? 'For a client: only the photos in Final selects, as they are whenever it\'s opened. They can\'t see who selected what, or anything else in the project.'
                   : 'Opens on these, but the whole project and everyone\'s selects can be browsed too. Nothing can be changed.'}</p>
                 {viewTokens[viewKey] ? (
                   <>
@@ -2308,8 +2283,7 @@ export default function Gallery({
                     </p>
                   </>
                 ) : (
-                  <button className="ghost" 
-                    title="A read-only page for a client, opening on these selects"
+                  <button className="ghost"
                     onClick={() => void getViewLink(viewKey)}>
                     Get view-only link
                   </button>
@@ -2320,22 +2294,21 @@ export default function Gallery({
           <>
             <h3>Shortlist · {exportLabel} ({num(exportCount)})</h3>
             <div className="export-row">
-              <a href={exportHref('csv')} download onClick={exportClick('csv')} aria-disabled={exportCount === 0}
-                title="Name, agency, portfolio, status and who picked them — opens in Numbers or Excel">
+              <a href={exportHref('csv')} download onClick={exportClick('csv')} aria-disabled={exportCount === 0}>
                 Download shortlist
               </a>
             </div>
             <p className="meta export-more">
               <a href={exportHref('txt')} download onClick={exportClick('txt')} aria-disabled={exportCount === 0}>Names only</a>
             </p>
+            <p className="meta export-note">Opens in Numbers or Excel: name, agency, portfolio, status and who selected them.</p>
           </>
         )}
         {images.length > 0 && !casting && (
           <>
             <h3>Capture One · {exportLabel} ({num(exportCount)})</h3>
             <div className="export-row">
-              <a href={exportHref('csv')} download aria-disabled={exportCount === 0}
-                title="Downloads a file for Scripts → Import Review Selects in Capture One">
+              <a href={exportHref('csv')} download aria-disabled={exportCount === 0}>
                 Send to Capture One
               </a>
             </div>
@@ -2346,6 +2319,7 @@ export default function Gallery({
                 {c1Help ? 'Hide script setup' : 'Get the script'}
               </button>
             </p>
+            {!c1Help && <p className="meta export-note">Downloads a file. Open it in Capture One with Scripts → Import Review Selects.</p>}
             {c1Help && (
               <div className="meta c1-help">
                 <p>Once per computer:</p>
@@ -2367,17 +2341,16 @@ export default function Gallery({
 
         {notesCount > 0 && (
           <>
-            <h3 title="Each photo with its marks drawn on and its notes numbered beside it">
+            <h3>
               Retouch sheet · {sheetFrames.length} {sheetFrames.length === 1 ? 'photo' : 'photos'}
             </h3>
             <div className="export-row">
               <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                title="One page per photo: the photo with its marks, notes beside it"
                 onClick={() => { setShareOpen(false); void startSheet('pdf'); }}>PDF</button>
               <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                title="Each photo as a JPEG with its marks drawn on, plus a text file of the notes"
                 onClick={() => { setShareOpen(false); void startSheet('zip'); }}>Marked JPEGs</button>
             </div>
+            <p className="meta export-note">PDF: a page per photo, its notes beside it. Marked JPEGs: marks drawn on, notes in a text file.</p>
             <label className="radio setting">
               <input type="checkbox" checked={sheetResolved} onChange={(e) => setSheetResolved(e.target.checked)} />
               <span>Include resolved notes</span>
@@ -2412,7 +2385,7 @@ export default function Gallery({
               />
               <span>Reviewers can download</span>
             </label>
-            <label className="radio setting" title="Names under photos, portfolio links, a brief and a shortlist export">
+            <label className="radio setting">
               <input
                 type="checkbox"
                 checked={casting}
@@ -2420,13 +2393,12 @@ export default function Gallery({
                   if (await saveSetting({ kind: e.target.checked ? 'casting' : 'shoot' }, { kind: data.project.kind })) void loadGallery();
                 }}
               />
-              <span>Casting project</span>
+              <span>Casting project<small>Names under photos, portfolio links, a brief and a shortlist to download</small></span>
             </label>
 
             <button
               className="ghost"
               style={{ width: '100%', marginBottom: 10 }}
-              title={data.project.archived ? 'Back on the project list' : 'Off the project list, into Archive. Its links keep working.'}
               onClick={async () => {
                 const archived = !data.project.archived;
                 const ok = window.confirm(archived
@@ -2442,6 +2414,7 @@ export default function Gallery({
             >
               {data.project.archived ? 'Move back to Projects' : 'Archive project'}
             </button>
+            {!data.project.archived && <p className="meta setting-note">Takes it off your project list. Its links keep working.</p>}
 
             <button
               className="ghost danger"
@@ -2476,7 +2449,7 @@ export default function Gallery({
               className="ghost danger"
               onClick={async () => {
                 const ok = window.confirm(
-                  `Delete "${data.project.name}"?\n\n${data.albums.length} albums and ${images.length} images will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
+                  `Delete "${data.project.name}"?\n\n${data.albums.length} ${data.albums.length === 1 ? 'album' : 'albums'} and ${num(images.length)} ${images.length === 1 ? 'photo' : 'photos'} will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
                   (data.project.archived ? '' : '\n\nTo keep it out of the way instead, choose Archive project.'),
                 );
                 if (!ok) return;

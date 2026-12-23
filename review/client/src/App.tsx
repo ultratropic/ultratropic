@@ -4,7 +4,8 @@ import Gallery from './Gallery';
 import Logo from './Logo';
 import { Cover } from './Photo';
 import { brand } from './brand';
-import { copyLink, num } from './ui';
+import Menu, { CopyItem } from './Menu';
+import { num } from './ui';
 import Sheet from './Sheet';
 
 /** No password, a link by email: everyone on the public product, and the internal deployment's other admins. */
@@ -174,19 +175,6 @@ export default function App() {
   const [viewing, setViewingState] = useState<string | null>(projectFromPath);
   const [archive, setArchiveState] = useState(archiveFromUrl);
   const archiveRef = useRef(archive);
-  /** Which project's ⋯ menu is open, and which link was just copied. */
-  const [menuFor, setMenuFor] = useState<string | null>(null);
-  const [copied, setCopied] = useState<string | null>(null);
-  useEffect(() => {
-    if (!menuFor) return;
-    const onDown = (e: Event) => {
-      if (!(e.target as HTMLElement | null)?.closest?.('.album-menu')) setMenuFor(null);
-    };
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuFor(null); };
-    document.addEventListener('pointerdown', onDown);
-    window.addEventListener('keydown', onKey);
-    return () => { document.removeEventListener('pointerdown', onDown); window.removeEventListener('keydown', onKey); };
-  }, [menuFor]);
   archiveRef.current = archive;
   const listPath = (a: boolean) => (a ? '/?archive' : '/');
   const showArchive = (a: boolean) => {
@@ -283,7 +271,7 @@ export default function App() {
   /** Deletes a project for good: says exactly what goes, then asks for DELETE to be typed. */
   const deleteProject = async (p: Project) => {
     const ok = window.confirm(
-      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${num(p.image_count)} images will be permanently removed, ` +
+      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${num(p.image_count)} photos will be permanently removed, ` +
       `along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
       (archive ? '' : '\n\nTo keep it out of the way instead, choose Archive.'),
     );
@@ -300,44 +288,24 @@ export default function App() {
   const shown = projects.filter((p) => (archive ? !!p.archived_at : !p.archived_at));
   /** A project's ⋯: copy the reviewer link, archive or restore, delete. */
   const projectMenu = (p: Project, className: string) => (
-    <span className={`album-menu ${className}${menuFor === p.id ? ' open' : ''}`}>
-      <button
-        className="text-btn album-menu-btn"
-        aria-label={`${p.name}: share, archive or delete`}
-        aria-haspopup="menu"
-        aria-expanded={menuFor === p.id}
-        onClick={() => setMenuFor(menuFor === p.id ? null : p.id)}
-      >
-        ⋯
-      </button>
-      {menuFor === p.id && (
-        <span className="album-menu-list" role="menu">
-          {p.slug && (
-            <button role="menuitem" title="The link reviewers open: every album" onClick={async () => {
-              if (!(await copyLink(`${location.origin}/p/${p.slug}`))) return;
-              setCopied(p.id);
-              setTimeout(() => {
-                setCopied((c) => (c === p.id ? null : c));
-                setMenuFor((m) => (m === p.id ? null : m));
-              }, 900);
-            }}>
-              {copied === p.id ? 'Copied' : 'Copy link'}
-            </button>
-          )}
-          <button role="menuitem" onClick={() => { setMenuFor(null); void setArchived(p, !p.archived_at); }}>
+    <Menu label={`${p.name}: share, archive or delete`} className={className}>
+      {(close) => (
+        <>
+          {p.slug && <CopyItem url={`${location.origin}/p/${p.slug}`} hint="For reviewers: opens every album" close={close} />}
+          <button role="menuitem" onClick={() => { close(); void setArchived(p, !p.archived_at); }}>
             {p.archived_at ? 'Restore to Projects' : 'Archive'}
           </button>
-          <button role="menuitem" className="danger" onClick={() => { setMenuFor(null); void deleteProject(p); }}>
+          <button role="menuitem" className="danger" onClick={() => { close(); void deleteProject(p); }}>
             Delete project
           </button>
-        </span>
+        </>
       )}
-    </span>
+    </Menu>
   );
 
   const meta = (p: Project) => (
     <>
-      {p.album_count} {p.album_count === 1 ? 'album' : 'albums'} · {num(p.image_count)} images
+      {p.album_count} {p.album_count === 1 ? 'album' : 'albums'} · {num(p.image_count)} {p.image_count === 1 ? 'photo' : 'photos'}
       {p.selected_count > 0 && ` · ${num(p.selected_count)} selected`}
     </>
   );

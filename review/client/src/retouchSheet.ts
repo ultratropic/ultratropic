@@ -20,7 +20,7 @@ export interface SheetFrame {
 export type ProjectNote = Note & { imageId: string };
 
 const PIN = '#f5c400';
-const PIN_DONE = '#9a9a9a';
+const PIN_DONE = '#6e6e6e';
 const JPEG_QUALITY = 0.9;
 
 /** One photo's part of the sheet: the notes that make it in, numbered as on screen. */

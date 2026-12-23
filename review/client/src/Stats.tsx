@@ -78,8 +78,8 @@ export default function Stats({
                 <button
                   className="text-btn"
                   title={r.hidden
-                    ? 'Let other reviewers see their name and picks again'
-                    : 'Hide their name and picks from other reviewers. You still see them.'}
+                    ? 'Let other reviewers see their name and selects again'
+                    : 'Hide their name and selects from other reviewers. You still see them.'}
                   onClick={() => onHide(r.id, !r.hidden)}
                 >
                   {r.hidden ? 'Show' : 'Hide'}

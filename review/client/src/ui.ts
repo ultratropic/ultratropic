@@ -55,5 +55,8 @@ export function holdPage(): () => void {
   };
 }
 
+/** A gliding scroll, unless the computer is set to reduce motion. */
+export const smooth = (): ScrollBehavior => (window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth');
+
 /** 11594 → "11,594". */
 export const num = (n: number) => n.toLocaleString('en-US');

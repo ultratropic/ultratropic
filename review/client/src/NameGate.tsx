@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { api, ApiError } from './api';
+import Sheet from './Sheet';
 
 /**
  * The whole account system: a name and an email, asked for the first time a
@@ -17,8 +18,7 @@ export default function NameGate({ base, why, onDone, onCancel }: {
   const [email, setEmail] = useState('');
   const [err, setErr] = useState('');
   const [busy, setBusy] = useState(false);
-  const first = useRef<HTMLInputElement>(null);
-  useEffect(() => { first.current?.focus(); }, []);
+  const cancel = () => { if (!busy) onCancel(); };
 
   async function submit(e: React.FormEvent) {
     e.preventDefault();
@@ -32,39 +32,29 @@ export default function NameGate({ base, why, onDone, onCancel }: {
       setErr(error instanceof ApiError && error.status === 429 ? 'Too many attempts. Wait a minute and try again.'
         : text.includes('email') ? 'Please enter a valid email address.'
           : text.includes('too long') ? 'That name is too long.'
-            : 'Could not continue. Try again.');
+            : "Couldn't save that. Check your connection and try again.");
       setBusy(false);
     }
   }
 
   return (
-    <div
-      className="name-gate-backdrop"
-      onClick={(e) => { e.stopPropagation(); if (e.target === e.currentTarget && !busy) onCancel(); }}
-      onKeyDown={(e) => { if (e.key === 'Escape' && !busy) { e.stopPropagation(); onCancel(); } }}
-    >
-      <form className="name-gate" onSubmit={submit} role="dialog" aria-modal="true" aria-labelledby="ng-title">
-        <h2 id="ng-title">Who's reviewing?</h2>
-        <p className="sub">Add your name and email {why}.</p>
-        <div className="field">
-          <label htmlFor="ng-nm">Name</label>
-          <input id="ng-nm" ref={first} type="text" value={name} autoComplete="name" maxLength={80}
-            onChange={(e) => setName(e.target.value)} />
+    <Sheet title="Who's reviewing?" sub={`Add your name and email ${why}.`} onClose={cancel}>
+      <form className="sheet-body details-form" onSubmit={submit}>
+        <label>
+          <span>Name</span>
+          <input type="text" value={name} autoFocus autoComplete="name" maxLength={80} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <label>
+          <span>Email</span>
+          <input type="text" inputMode="email" value={email} autoComplete="email" maxLength={254} onChange={(e) => setEmail(e.target.value)} />
+        </label>
+        <p className="meta" style={{ margin: '14px 0 0' }}>No account needed. Your email just keeps your selects with you.</p>
+        {err && <p className="form-error" role="alert">{err}</p>}
+        <div className="form-actions">
+          <button type="button" className="ghost" disabled={busy} onClick={cancel}>Cancel</button>
+          <button type="submit" disabled={busy || !name.trim() || !email.trim()}>{busy ? 'Saving…' : 'Continue'}</button>
         </div>
-        <div className="field">
-          <label htmlFor="ng-em">Email</label>
-          <input id="ng-em" type="text" inputMode="email" value={email} autoComplete="email" maxLength={254}
-            onChange={(e) => setEmail(e.target.value)} />
-        </div>
-        <div className="name-gate-actions">
-          <button disabled={busy || !name.trim() || !email.trim()}>{busy ? 'Saving…' : 'Continue'}</button>
-          <button type="button" className="text-btn" disabled={busy} onClick={onCancel}>Cancel</button>
-        </div>
-        {err && <p className="err">{err}</p>}
-        <p className="meta" style={{ marginTop: 18, marginBottom: 0 }}>
-          No account needed. Your email just keeps your selections with you.
-        </p>
       </form>
-    </div>
+    </Sheet>
   );
 }

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { smooth } from './ui';
 
 /** A mark on the photo; every coordinate is a fraction of its width or height. */
 export type Shape =
@@ -179,7 +180,7 @@ export default function NotesPanel({
   // Clicking a pin on the photo brings its note into view.
   useEffect(() => {
     if (!activeId) return;
-    listRef.current?.querySelector(`[data-note="${activeId}"]`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    listRef.current?.querySelector(`[data-note="${activeId}"]`)?.scrollIntoView({ block: 'nearest', behavior: smooth() });
   }, [activeId]);
 
   return (

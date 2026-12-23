@@ -320,6 +320,7 @@ export default function Grid({
               onDragEnd={onDragTile ? () => onDragEnd?.() : undefined}
             >
               <button
+                data-tile={img.id}
                 onClick={(e) => {
                   if (onPick && (e.metaKey || e.ctrlKey || e.shiftKey)) {
                     e.preventDefault();
