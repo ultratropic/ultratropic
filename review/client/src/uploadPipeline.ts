@@ -1,4 +1,5 @@
 import type { ResizeRequest, ResizeResult } from './resize.worker';
+import { api } from './api';
 import { holdPage } from './ui';
 
 /**
@@ -24,83 +25,37 @@ export interface Progress {
   errors: string[];
   /** The files behind those failures, so they can be retried without re-dropping the folder. */
   failedFiles: UploadFile[];
+  /** Files not sent because the upload was stopped, so it can carry on from there. */
+  left: UploadFile[];
 }
 
 const THUMB_EDGE = 400;
 const COMMIT_BATCH = 100;
+type LeftOut = { albumId: string; filename: string };
 /** Record finished photos this often, so closing the tab costs a few seconds' work at most. */
 const COMMIT_EVERY_MS = 2000;
-const DB_NAME = 'review-uploads';
-const STORE = 'completed';
 
-/**
- * Records which (project, album, filename) triples are already safely committed, so
- * closing the tab mid-upload costs only the in-flight files. The server is also
- * idempotent per (album, filename), so this is an optimisation, not the safety net.
- */
-async function openDb(): Promise<IDBDatabase | null> {
-  // Safari's indexedDB.open can hang forever rather than failing — notably in
-  // private browsing and shortly after a page load. Resume is an optimisation
-  // (the server is idempotent per album+filename), so it must never be able to
-  // block an upload: time it out and carry on without it.
-  return Promise.race([
-    new Promise<IDBDatabase | null>((resolve) => {
-      try {
-        const req = indexedDB.open(DB_NAME, 1);
-        req.onupgradeneeded = () => {
-          if (!req.result.objectStoreNames.contains(STORE)) req.result.createObjectStore(STORE);
-        };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-        req.onblocked = () => resolve(null);
-      } catch {
-        resolve(null);
-      }
-    }),
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 3000)),
-  ]);
+/** Which of these filenames the project already has, and in which album. Asked in parts: a shoot can be tens of thousands. */
+export async function existingNames(projectId: string, names: string[]): Promise<Record<string, string>> {
+  const found: Record<string, string> = {};
+  for (let i = 0; i < names.length; i += 10_000) {
+    const res = await api<{ existing: Record<string, string> }>(`/api/admin/projects/${projectId}/existing`, {
+      method: 'POST',
+      body: JSON.stringify({ names: names.slice(i, i + 10_000) }),
+    });
+    Object.assign(found, res.existing);
+  }
+  return found;
 }
 
-async function idbGetAll(db: IDBDatabase | null): Promise<Set<string>> {
-  if (!db) return new Set();
-  return new Promise((resolve) => {
-    try {
-      const req = db.transaction(STORE, 'readonly').objectStore(STORE).getAllKeys();
-      req.onsuccess = () => resolve(new Set(req.result.map(String)));
-      req.onerror = () => resolve(new Set());
-    } catch {
-      resolve(new Set());
-    }
-  });
-}
-
-async function idbPut(db: IDBDatabase | null, key: string): Promise<void> {
-  if (!db) return;
-  return new Promise((resolve) => {
-    try {
-      const tx = db.transaction(STORE, 'readwrite');
-      tx.objectStore(STORE).put(1, key);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    } catch {
-      resolve();
-    }
-  });
-}
-
-async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, { credentials: 'same-origin', ...init });
-  if (!res.ok) throw new Error(`${path} -> ${res.status} ${await res.text()}`);
-  return res.json() as Promise<T>;
-}
-
-async function putBlob(blob: Blob): Promise<string> {
+async function putBlob(blob: Blob, signal?: AbortSignal): Promise<string> {
   if (!blob.type) throw new Error('encoder returned a blob with no type');
   const res = await fetch('/api/admin/blob', {
     method: 'PUT',
     credentials: 'same-origin',
     headers: { 'content-type': blob.type },
     body: blob,
+    signal,
   });
   if (!res.ok) {
     throw new Error(`upload ${res.status}: ${(await res.text()).slice(0, 160)} (sent ${blob.type})`);
@@ -109,13 +64,14 @@ async function putBlob(blob: Blob): Promise<string> {
 }
 
 /** Retry transient network failures; a flaky hotel wifi shouldn't cost the whole shoot. */
-async function withRetry<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+async function withRetry<T>(fn: () => Promise<T>, signal?: AbortSignal, attempts = 3): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i < attempts; i++) {
     try {
       return await fn();
     } catch (err) {
       lastErr = err;
+      if (signal?.aborted) break;
       await new Promise((r) => setTimeout(r, 400 * 2 ** i));
     }
   }
@@ -137,10 +93,9 @@ async function run(
   files: UploadFile[],
   previewEdge: number,
   onProgress: (p: Progress) => void,
+  /** Stopping keeps what has gone up; the rest comes back as `left`. */
+  signal?: AbortSignal,
 ): Promise<Progress> {
-  const db = await openDb();
-  const alreadyDone = await idbGetAll(db);
-
   // Resolve each distinct folder to an album up front. The endpoint is idempotent,
   // so re-dropping a folder maps to the same album rather than making a second one.
   const folders = [...new Set(files.map((f) => f.folder))];
@@ -150,46 +105,22 @@ async function run(
       `/api/admin/projects/${projectId}/albums`,
       {
         method: 'POST',
-        headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ name: folder }),
       },
     );
     albumIds.set(folder, album.id);
   }
 
-  // The local record only says a file was committed once. It may have been deleted
-  // since, so it counts as done only while the server still has that filename.
-  let onServer = new Set<string>();
-  if (alreadyDone.size) {
-    try {
-      const res = await api<{ existing: Record<string, string> }>(
-        `/api/admin/projects/${projectId}/existing`,
-        {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ names: files.map((f) => f.name) }),
-        },
-      );
-      onServer = new Set(Object.keys(res.existing));
-    } catch {
-      // Unknown: upload everything, the server ignores what it already has.
-    }
-  }
-
-  const pending = files.filter(
-    (f) =>
-      !(onServer.has(f.name) && alreadyDone.has(`${projectId}:${albumIds.get(f.folder)}:${f.name}`)),
-  );
-
   const progress: Progress = {
     total: files.length,
     done: 0,
     failed: 0,
-    skipped: files.length - pending.length,
+    skipped: 0,
     current: '',
     phase: 'resizing',
     errors: [],
     failedFiles: [],
+    left: [],
   };
   onProgress({ ...progress });
 
@@ -206,7 +137,7 @@ async function run(
     new Worker(new URL('./resize.worker.ts', import.meta.url), { type: 'module' }),
   );
 
-  const queue = [...pending];
+  const queue = [...files];
   const commitBuffer: Array<{ item: UploadFile; image: Record<string, unknown> }> = [];
 
   let committing = false;
@@ -233,11 +164,11 @@ async function run(
   async function commitWaiting(final: boolean): Promise<void> {
     for (let first = true; commitBuffer.length >= (final || first ? 1 : COMMIT_BATCH); first = false) {
       const batch = commitBuffer.splice(0, COMMIT_BATCH);
+      let res: { same: LeftOut[]; conflicts: LeftOut[] };
       try {
-        await withRetry(() =>
-          api(`/api/admin/projects/${projectId}/images`, {
+        res = await withRetry(() =>
+          api<{ same: LeftOut[]; conflicts: LeftOut[] }>(`/api/admin/projects/${projectId}/images`, {
             method: 'POST',
-            headers: { 'content-type': 'application/json' },
             body: JSON.stringify({ images: batch.map((b) => b.image) }),
           }),
         );
@@ -249,16 +180,22 @@ async function run(
         for (const b of batch) fail(b.item, err);
         continue;
       }
-      progress.done += batch.length;
-      onProgress({ ...progress });
+      // Only what was really added counts as uploaded.
+      const idOf = (x: { albumId?: unknown; filename?: unknown }) => `${x.albumId}/${x.filename}`;
+      const same = new Set(res.same.map(idOf));
+      const conflicts = new Set(res.conflicts.map(idOf));
       for (const b of batch) {
-        await idbPut(db, `${projectId}:${b.image.albumId}:${b.image.filename}`);
+        if (conflicts.has(idOf(b.image))) {
+          fail(b.item, new Error(`"${b.item.folder}" already has a different photo with this name. Rename the file to add it`));
+        } else if (same.has(idOf(b.image))) progress.skipped++;
+        else progress.done++;
       }
+      onProgress({ ...progress });
     }
   }
 
   async function runWorker(worker: Worker): Promise<void> {
-    while (queue.length > 0) {
+    while (queue.length > 0 && !signal?.aborted) {
       const item = queue.shift();
       if (!item) break;
       const albumId = albumIds.get(item.folder)!;
@@ -294,8 +231,8 @@ async function run(
         });
 
         const [thumbKey, previewKey] = await Promise.all([
-          withRetry(() => putBlob(result.thumb)),
-          withRetry(() => putBlob(result.preview)),
+          withRetry(() => putBlob(result.thumb, signal), signal),
+          withRetry(() => putBlob(result.preview, signal), signal),
         ]);
 
         commitBuffer.push({
@@ -312,7 +249,8 @@ async function run(
           },
         });
       } catch (err) {
-        fail(item, err);
+        if (signal?.aborted) progress.left.push(item);
+        else fail(item, err);
       }
       await flush();
       onProgress({ ...progress });
@@ -320,12 +258,12 @@ async function run(
   }
 
   await Promise.all(workers.map(runWorker));
+  progress.left.push(...queue);
   progress.phase = 'committing';
   onProgress({ ...progress });
   await flush(true);
 
   workers.forEach((w) => w.terminate());
-  db?.close();
 
   progress.phase = 'done';
   progress.current = '';

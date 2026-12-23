@@ -1,5 +1,6 @@
 import { Hono } from 'hono';
-import { ulid, token, slugify } from '../lib/ids';
+import { ulid, token } from '../lib/ids';
+import { albumNamed } from '../lib/albums';
 import { hashPassword, timingSafeEqual } from '../lib/crypto';
 import { issueOwnerCookie, clearAdminCookie, overLimit, visitor } from '../lib/auth';
 import { owner } from '../lib/owner';
@@ -114,34 +115,11 @@ admin.get('/projects/:id/albums', async (c) => {
 admin.post('/projects/:id/albums', async (c) => {
   const projectId = c.req.param('id');
   const { name } = await c.req.json<{ name?: string }>().catch(() => ({ name: undefined }));
-  const albumName = (name?.trim() || 'Untitled').slice(0, 120);
-  const slug = slugify(albumName);
-
-  const existing = await c.env.DB.prepare(
-    `SELECT id, name, slug, seq FROM albums WHERE project_id = ? AND slug = ?`,
-  )
-    .bind(projectId, slug)
-    .first();
-  if (existing) return c.json({ album: existing, created: false });
-
+  const albumName = (typeof name === 'string' && name.trim() ? name.trim() : 'Untitled').slice(0, 255);
   const project = await c.env.DB.prepare(`SELECT id FROM projects WHERE id = ?`).bind(projectId).first();
   if (!project) return c.json({ error: 'project not found' }, 404);
-
-  const row = await c.env.DB.prepare(
-    `SELECT COALESCE(MAX(seq), -1) + 1 AS next FROM albums WHERE project_id = ?`,
-  )
-    .bind(projectId)
-    .first<{ next: number }>();
-
-  const id = ulid();
-  const seq = row?.next ?? 0;
-  await c.env.DB.prepare(
-    `INSERT INTO albums (id, project_id, name, slug, seq, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-  )
-    .bind(id, projectId, albumName, slug, seq, Date.now())
-    .run();
-
-  return c.json({ album: { id, name: albumName, slug, seq }, created: true }, 201);
+  const { album, created } = await albumNamed(c.env, projectId, albumName);
+  return c.json({ album, created }, created ? 201 : 200);
 });
 
 /**

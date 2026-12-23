@@ -247,7 +247,7 @@ export default function Gallery({
   /** An upload under way, or finished with failures; it carries on while you look at something else. */
   const [upload, setUpload] = useState<Progress | null>(null);
   const uploading = !!upload && upload.phase !== 'done';
-  const uploadFailed = upload?.phase === 'done' ? upload.failedFiles.length : 0;
+  const uploadFailed = upload?.phase === 'done' ? upload.failedFiles.length + upload.left.length : 0;
   const [selectedBy, setSelectedBy] = useState<Record<string, string[]>>({});
   const [sharing, setSharing] = useState<string | null>(null);
   const [dl, setDl] = useState<{ done: number; total: number; label: string; error?: string; doneText?: string } | null>(null);
@@ -1741,9 +1741,12 @@ export default function Gallery({
               projectName={data.project.name}
               previewEdge={data.project.previewEdge}
               onProgress={setUpload}
-              onDone={(failed) => {
-                holdUpload.current = failed > 0;
-                if (modeRef.current !== 'upload') showFinalToast(failed > 0 ? `Upload finished · ${num(failed)} didn't make it` : 'Upload finished');
+              onDone={(missing, stopped) => {
+                holdUpload.current = missing > 0;
+                if (modeRef.current !== 'upload') {
+                  showFinalToast(missing === 0 ? 'Upload finished'
+                    : stopped ? `Upload stopped · ${num(missing)} not uploaded` : `Upload finished · ${num(missing)} didn't make it`);
+                }
                 void loadGallery();
               }}
             />

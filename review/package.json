@@ -12,6 +12,7 @@
     "db:local": "wrangler d1 migrations apply review-db --local",
     "db:remote": "wrangler d1 migrations apply review-db --remote",
     "typecheck": "tsc --noEmit",
+    "test": "vitest run",
     "c1": "osacompile -l JavaScript -o client/public/capture-one/import-review-selects.scpt \"capture-one/Import Review Selects.js\""
   },
   "dependencies": {
@@ -27,6 +28,7 @@
     "@vitejs/plugin-react": "^4.3.4",
     "typescript": "^5.7.2",
     "vite": "^6.0.5",
+    "vitest": "^3.2.7",
     "wrangler": "^4.50.0"
   }
 }

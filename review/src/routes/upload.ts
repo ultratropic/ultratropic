@@ -126,6 +126,8 @@ upload.post('/projects/:pid/images', async (c) => {
   );
   const written = await c.env.DB.batch(batch);
   const inserted = written.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
+  const left = images.filter((_, i) => !written[i]!.meta.changes);
+  const { same, conflicts } = await sortLeftOut(c.env, left);
 
   // Re-derive display order for each touched album: capture time first, filename as
   // the tiebreak. Filename order is reliable for shoot exports, which are sequential.
@@ -145,8 +147,36 @@ upload.post('/projects/:pid/images', async (c) => {
       .run();
   }
 
-  return c.json({ received: images.length, inserted, skipped: images.length - inserted }, 201);
+  return c.json({ received: images.length, inserted, skipped: images.length - inserted, same, conflicts }, 201);
 });
+
+/**
+ * Photos not added because their album already has that filename, told apart so
+ * nobody thinks a photo went up when it didn't. `same`: the very same file, there
+ * already. `conflicts`: another photo has the name (or one too old to compare).
+ * Neither: this same batch, sent twice after a lost answer.
+ */
+async function sortLeftOut(env: Env, left: ImageInput[]) {
+  type Ref = { albumId: string; filename: string };
+  const same: Ref[] = [];
+  const conflicts: Ref[] = [];
+  if (left.length) {
+    const { results } = await env.DB.prepare(
+      `SELECT i.album_id, i.original_filename, i.thumb_key, i.checksum
+         FROM json_each(?1) j
+         JOIN images i ON i.album_id = json_extract(j.value, '$.a') AND i.original_filename = json_extract(j.value, '$.f')`,
+    )
+      .bind(JSON.stringify(left.map((i) => ({ a: i.albumId, f: i.filename }))))
+      .all<{ album_id: string; original_filename: string; thumb_key: string; checksum: string | null }>();
+    const there = new Map(results.map((r) => [`${r.album_id}/${r.original_filename}`, r]));
+    for (const i of left) {
+      const r = there.get(`${i.albumId}/${i.filename}`);
+      if (r?.thumb_key === i.thumbKey) continue;
+      (r?.checksum && r.checksum === i.checksum ? same : conflicts).push({ albumId: i.albumId, filename: i.filename });
+    }
+  }
+  return { same, conflicts };
+}
 
 /**
  * Image manifest for an album — the single fetch the gallery makes on open.

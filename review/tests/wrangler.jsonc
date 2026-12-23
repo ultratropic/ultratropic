@@ -1,0 +1,8 @@
+// Bindings for the tests: an empty database and bucket, in memory, never the real ones.
+{
+  "name": "review-tests",
+  "compatibility_date": "2025-09-01",
+  "vars": { "MODE": "internal", "ADMIN_NAME": "Studio", "ADMIN_PASSWORD": "test-password", "COOKIE_SECRET": "test-secret" },
+  "d1_databases": [{ "binding": "DB", "database_name": "tests", "database_id": "tests" }],
+  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "tests" }]
+}

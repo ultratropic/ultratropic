@@ -1,4 +1,4 @@
-import type { UploadFile } from './uploadPipeline';
+import type { Found } from './folders';
 import { isJunk, isPhoto, stripExt } from '../../shared/names';
 
 interface Entry {
@@ -106,21 +106,20 @@ async function loadEntry(file: File, e: Entry): Promise<ArrayBuffer> {
 }
 
 /**
- * The photos in a ZIP, each assigned to an album: the folder it sits in inside
- * the archive, or the archive's own name for files at the top level. Resource
- * forks under __MACOSX/ and "._" files — which macOS adds and which also end in
- * .jpg — are dropped.
+ * The photos in a ZIP, each with the folders it sits in inside the archive,
+ * under the archive's own name. Resource forks under __MACOSX/ and "._" files —
+ * which macOS adds and which also end in .jpg — are dropped.
  */
-export async function expandZip(file: File): Promise<UploadFile[]> {
+export async function expandZip(file: File, above: string[], root: number): Promise<Found[]> {
   const entries = await readDirectory(file);
-  const fallback = stripExt(file.name);
   return entries
     .filter((e) => isPhoto(e.path) && !isJunk(e.path))
     .map((e) => {
-      const parts = e.path.split('/');
+      const parts = e.path.split('/').filter((x) => x && x !== '.');
       return {
         name: parts[parts.length - 1]!,
-        folder: parts.length > 1 ? parts[parts.length - 2]! : fallback,
+        dirs: [...above, stripExt(file.name), ...parts.slice(0, -1)],
+        root,
         load: () => loadEntry(file, e),
       };
     });
