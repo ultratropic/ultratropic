@@ -93,6 +93,21 @@ export async function readReviewerFor(c: Ctx, projectId: string): Promise<Review
   return null;
 }
 
+/**
+ * What's left of a session once access has been cut off: anything it was let into
+ * before the project's or the album's access_from is gone, but not who the person
+ * is, so after the new password their selects are still theirs. Every session
+ * that's read must pass through here before it's used or issued again.
+ */
+export function withoutRevoked(
+  s: ReviewerSession,
+  cut: { project: number | null; albums: Map<string, number | null> },
+): ReviewerSession {
+  const since = s.exp - REVIEWER_TTL; // when it was issued
+  const stands = (from: number | null | undefined) => !from || since > from;
+  return { ...s, all: s.all && stands(cut.project), albums: s.albums.filter((id) => stands(cut.albums.get(id))) };
+}
+
 export function clearReviewerCookie(c: Ctx, projectId: string): void {
   dropCookie(c, reviewerCookieName(projectId));
   if (c.env.MODE !== 'public') dropCookie(c, LEGACY_REVIEWER_COOKIE);

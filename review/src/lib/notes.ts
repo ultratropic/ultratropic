@@ -62,7 +62,8 @@ const MAX_BODY = 2000;
 export async function listNotes(env: Env, imageId: string, viewerId: string, admin: boolean): Promise<NoteOut[]> {
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.parent_id, n.x, n.y, n.body, n.shapes, n.created_at, n.resolved_at, n.reviewer_id,
-            r.display_name AS author, rb.display_name AS resolver
+            r.display_name AS author,
+            CASE WHEN ?2 OR rb.hidden = 0 OR rb.id = ?3 THEN rb.display_name END AS resolver
        FROM notes n
        JOIN reviewers r ON r.id = n.reviewer_id
        LEFT JOIN reviewers rb ON rb.id = n.resolved_by

@@ -12,6 +12,7 @@ import {
   visitor,
   cookieName,
   dropCookie,
+  withoutRevoked,
 } from '../lib/auth';
 import { buildGallery } from '../lib/gallery';
 import { listFinals, liveState, parseFinalsBody, setFinals } from '../lib/finals';
@@ -111,8 +112,16 @@ function passwordFor(t: Target): { hash: string; salt: string } | null {
  * password, if there is one) and may look, but hasn't said who they are yet.
  */
 async function liveSession(c: Ctx, t: Target): Promise<ReviewerSession | null> {
-  const s = await readReviewerFor(c, t.project.id);
-  if (!s) return null;
+  const signed = await readReviewerFor(c, t.project.id);
+  if (!signed) return null;
+  const cuts = await c.env.DB.prepare(
+    `SELECT id, access_from FROM projects WHERE id = ?1 AND access_from IS NOT NULL
+     UNION ALL SELECT id, access_from FROM albums WHERE project_id = ?1 AND access_from IS NOT NULL`,
+  )
+    .bind(t.project.id)
+    .all<{ id: string; access_from: number }>();
+  const from = new Map(cuts.results.map((r) => [r.id, r.access_from]));
+  const s = withoutRevoked(signed, { project: from.get(t.project.id) ?? null, albums: from });
   if (s.rid === '') return s;
   const exists = await c.env.DB.prepare(`SELECT 1 FROM reviewers WHERE id = ? AND project_id = ?`)
     .bind(s.rid, t.project.id)

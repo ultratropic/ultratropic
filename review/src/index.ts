@@ -9,7 +9,7 @@ import { findViewLink, viewAllows } from './lib/views';
 import exportRoutes from './routes/export';
 import authRoutes from './routes/auth';
 import { landing, pricing, terms, privacy, refunds } from './site/pages';
-import { readOwner, readReviewerFor, canSeeAlbum, hasAnyReviewerCookie } from './lib/auth';
+import { readOwner, readReviewerFor, canSeeAlbum, hasAnyReviewerCookie, withoutRevoked } from './lib/auth';
 import { ownerGate } from './lib/owner';
 import type { Env, Vars } from './types';
 import bulkRoutes from './routes/bulk';
@@ -86,9 +86,10 @@ app.get('/i/:key', async (c) => {
   const viewToken = c.req.query('v');
   const ownerSession = await readOwner(c);
   if (!ownerSession && !hasAnyReviewerCookie(c) && !viewToken) return c.text('unauthorized', 401);
-  type Frame = { id: string; project_id: string; album_id: string; talent_name: string | null; original_filename: string; workspace_id: string | null };
-  const FRAME = `SELECT i.id, i.project_id, i.album_id, i.talent_name, i.original_filename, p.workspace_id
-                   FROM images i JOIN projects p ON p.id = i.project_id`;
+  type Frame = { id: string; project_id: string; album_id: string; talent_name: string | null; original_filename: string; workspace_id: string | null; project_from: number | null; album_from: number | null };
+  const FRAME = `SELECT i.id, i.project_id, i.album_id, i.talent_name, i.original_filename, p.workspace_id,
+                        p.access_from AS project_from, a.access_from AS album_from
+                   FROM images i JOIN projects p ON p.id = i.project_id JOIN albums a ON a.id = i.album_id`;
   let frames: Frame[] = [];
   let video: { content: string } | null = null;
   const frame = await c.env.DB.prepare(`${FRAME} WHERE i.thumb_key = ?1 OR i.preview_key = ?1 LIMIT 1`)
@@ -122,8 +123,9 @@ app.get('/i/:key', async (c) => {
         .bind(ownerSession.wid, ownerSession.uid)
         .first());
     if (ownsIt) return true;
-    const session = await readReviewerFor(c, frame.project_id);
-    if (!session) return false;
+    const signed = await readReviewerFor(c, frame.project_id);
+    if (!signed) return false;
+    const session = withoutRevoked(signed, { project: frame.project_from, albums: new Map([[frame.album_id, frame.album_from]]) });
     // An album this device was let into, or a person on a curated link it opened.
     if (!canSeeAlbum(session, frame.album_id)) {
       let allowed = false;

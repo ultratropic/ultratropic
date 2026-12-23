@@ -156,6 +156,21 @@ export async function curatedAllows(env: Env, link: CuratedLink, talentName: str
   return false;
 }
 
+/** For the owner: which client pages follow each reviewer's selects, by title. Those sections empty if the reviewer goes. */
+export async function followedBy(env: Env, projectId: string): Promise<Record<string, string[]>> {
+  const res = await env.DB.prepare(
+    `SELECT c.id, c.project_id, c.title, c.layout, p.kind FROM curated_links c JOIN projects p ON p.id = c.project_id WHERE c.project_id = ?`,
+  )
+    .bind(projectId)
+    .all<Row>();
+  const out: Record<string, string[]> = {};
+  for (const row of res.results) {
+    const who = new Set((parse(row)?.sections ?? []).map((s) => s.from).filter((r): r is string => !!r && r !== EVERYONE));
+    for (const rid of who) (out[rid] ??= []).push(row.title ?? 'Untitled page');
+  }
+  return out;
+}
+
 export async function curatedByToken(env: Env, token: string) {
   if (!CURATED_TOKEN.test(token)) return null;
   const row = await env.DB.prepare(

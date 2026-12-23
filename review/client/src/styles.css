@@ -941,6 +941,9 @@ button.side-sub.side-toggle { width: 100%; margin-left: 0; font-size: var(--t-xs
 .sheet-body .c1-help { margin: 10px 0 0; }
 .sheet-body .settings-toggle { margin-top: 26px; }
 .sheet-body .settings-panel .ghost { margin-bottom: 10px; }
+.link-access { margin-bottom: 26px; }
+.link-access p { margin: 12px 0 8px; }
+.sheet-body .link-access .share-row .ghost { width: auto; margin: 0; }
 @media (max-width: 760px) {
   .sheet-backdrop { padding: 0; align-items: flex-end; }
   .sheet { max-height: 92vh; border-radius: 12px 12px 0 0; padding-bottom: env(safe-area-inset-bottom); }

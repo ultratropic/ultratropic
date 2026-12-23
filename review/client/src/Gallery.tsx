@@ -5,6 +5,7 @@ import Viewer from './Viewer';
 import type { Note, NotesApi } from './NotesPanel';
 import Uploader from './Uploader';
 import Sheet from './Sheet';
+import LinkAccess from './LinkAccess';
 import SharePanel, { type ShareState } from './SharePanel';
 import Stats from './Stats';
 import CopyLink from './CopyLink';
@@ -88,6 +89,8 @@ interface GalleryData {
     brief: string | null;
   };
   me: { id: string; name: string };
+  /** Owner only: the client pages that follow each reviewer's selects, by title. */
+  followed?: Record<string, string[]>;
   albums: Album[];
   reviewers: Reviewer[];
   selectionsByReviewer: Record<string, string[]>;
@@ -1486,6 +1489,13 @@ export default function Gallery({
   const peopleShown = (peopleOpen ?? ((admin && listedPeople.length <= 6)
     || (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id))));
 
+  /** The view-only link for these selects: the one there is, or a new one in its place. */
+  const getViewLink = (key: string, rotate = false) => attempt('make the link', async () => {
+    const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
+      method: 'POST', body: JSON.stringify({ reviewerId: key === 'all' ? null : key, rotate }),
+    });
+    setViewTokens((t) => ({ ...t, [key]: r.token }));
+  });
   const albumTitle = data.albums.length === 1 && !admin && !data.project.slug ? data.albums[0]!.name : null;
 
   return (
@@ -1769,7 +1779,8 @@ export default function Gallery({
             onRemove={async (r) => {
               const ok = window.confirm(
                 `Remove ${r.name}?\n\nTheir ${r.count} ${r.count === 1 ? 'select is' : 'selects are'} deleted permanently, along with their notes. ` +
-                `If they open the link again they start from scratch — to keep them out, change the password.`,
+                `If they open the link again they start from scratch — to keep them out, change the password in Share & export, Project settings.` +
+                (data.followed?.[r.id] ? `\n\nClient pages that show their selects will be left empty: ${data.followed[r.id]!.join(', ')}.` : ''),
               );
               if (!ok) return;
               if (!(await attempt('remove them', () => api(`/api/admin/reviewers/${r.id}`, { method: 'DELETE' })))) return;
@@ -2252,18 +2263,18 @@ export default function Gallery({
                   ? 'For a client: only the photos in Final selects, as they are whenever it\'s opened. They can\'t see who picked what, or anything else in the project.'
                   : 'Opens on these, but the whole project and everyone\'s selects can be browsed too. Nothing can be changed.'}</p>
                 {viewTokens[viewKey] ? (
-                  <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
+                  <>
+                    <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
+                    <p className="meta" style={{ margin: '8px 0 0' }}>
+                      <button className="text-btn" onClick={() => {
+                        if (window.confirm('Replace this view-only link? The current one stops working for everyone who has it.')) void getViewLink(viewKey, true);
+                      }}>Replace link</button>
+                    </p>
+                  </>
                 ) : (
                   <button className="ghost" 
                     title="A read-only page for a client, opening on these selects"
-                    onClick={async () => {
-                      await attempt('make the link', async () => {
-                        const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
-                          method: 'POST', body: JSON.stringify({ reviewerId: viewKey === 'all' ? null : viewKey }),
-                        });
-                        setViewTokens((t) => ({ ...t, [viewKey]: r.token }));
-                      });
-                    }}>
+                    onClick={() => void getViewLink(viewKey)}>
                     Get view-only link
                   </button>
                 )}
@@ -2349,6 +2360,14 @@ export default function Gallery({
               {settingsOpen ? 'Hide project settings' : 'Project settings'}
             </button>
             {settingsOpen && <div className="settings-panel">
+            {data.project.slug && (
+              <LinkAccess<{ slug: string; hasPassword: boolean }>
+                path={`/api/admin/projects/${data.project.id}/share`}
+                hasPassword={!!data.project.hasPassword}
+                note={data.project.hasPassword ? 'The reviewer link asks for a password.' : 'The reviewer link has no password: anyone with it can view.'}
+                onSaved={(s) => setData((d) => d && { ...d, project: { ...d.project, ...s } })}
+              />
+            )}
             <label className="radio setting">
               <input
                 type="checkbox"
@@ -2413,6 +2432,7 @@ export default function Gallery({
               style={{ marginBottom: 10 }}
               onClick={async () => {
                 const others = reviewers.filter((r) => !r.isMe).length;
+                const emptied = [...new Set(Object.values(data.followed ?? {}).flat())];
                 const picks = Object.values(selectedBy).reduce((n, ids) => n + ids.length, 0);
                 // Two steps: say exactly what goes, then make them type it.
                 const first = window.confirm(
@@ -2420,7 +2440,8 @@ export default function Gallery({
                   `• ${picks} ${picks === 1 ? 'select' : 'selects'} will be cleared, including yours\n` +
                   `• Final selects (${images.filter((i) => i.final).length}) will be emptied\n` +
                   `• ${others} ${others === 1 ? 'reviewer' : 'reviewers'} will be removed (you stay), with their notes\n\n` +
-                  `Photos, albums, your notes, client links and settings are kept. This cannot be undone.`,
+                  `Photos, albums, your notes, client links and settings are kept. This cannot be undone.` +
+                  (emptied.length ? `\n\nClient pages that follow someone's selects will be left empty: ${emptied.join(', ')}.` : ''),
                 );
                 if (!first) return;
                 const typed = window.prompt('To confirm, type RESET');

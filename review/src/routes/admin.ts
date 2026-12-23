@@ -257,6 +257,37 @@ admin.post('/projects/:pid/view-link', async (c) => {
   return c.json({ token: fresh });
 });
 
+/**
+ * Who can get in by the project link. password: a string sets it, null removes
+ * it. rotate: true gives the project a new address, so the old one is dead.
+ * Setting a password or replacing the link also signs out everyone already in,
+ * and an album without a password of its own is guarded by the project's, so
+ * its people have to give the new one too.
+ */
+admin.post('/projects/:pid/share', async (c) => {
+  const pid = c.req.param('pid');
+  const body = await c.req.json<{ password?: string | null; rotate?: boolean }>().catch(() => ({}) as { password?: string | null; rotate?: boolean });
+  const password = typeof body.password === 'string' ? body.password.trim() : body.password;
+  const rotate = body.rotate === true;
+  if (password === '' || (password !== null && password !== undefined && password.length > 200)) return c.json({ error: 'password: 1 to 200 characters, or null' }, 400);
+  if (password === undefined && !rotate) return c.json({ error: 'nothing to change' }, 400);
+  const project = await c.env.DB.prepare(`SELECT slug, password_hash, password_salt FROM projects WHERE id = ?`)
+    .bind(pid)
+    .first<{ slug: string; password_hash: string | null; password_salt: string | null }>();
+  if (!project) return c.json({ error: 'project not found' }, 404);
+
+  const slug = rotate ? token(10) : project.slug;
+  const pw = password === undefined ? { hash: project.password_hash, salt: project.password_salt }
+    : password === null ? { hash: null, salt: null } : await hashPassword(password);
+  const now = Date.now();
+  await c.env.DB.batch([
+    c.env.DB.prepare(`UPDATE projects SET slug = ?, password_hash = ?, password_salt = ?, access_from = CASE WHEN ? THEN ? ELSE access_from END WHERE id = ?`)
+      .bind(slug, pw.hash, pw.salt, rotate || password ? 1 : 0, now, pid),
+    ...(password ? [c.env.DB.prepare(`UPDATE albums SET access_from = ? WHERE project_id = ? AND password_hash IS NULL`).bind(now, pid)] : []),
+  ]);
+  return c.json({ slug, hasPassword: !!pw.hash });
+});
+
 /** Per-project settings the owner can change after creating it. */
 admin.post('/projects/:pid/settings', async (c) => {
   type Body = { allowDownloads?: boolean; kind?: string; brief?: string | null; archived?: boolean };
@@ -441,6 +472,8 @@ admin.post('/albums/:id/share', async (c) => {
   const shareToken = body.rotate === true || !album.share_token ? token(16) : album.share_token;
   let hash = album.password_hash;
   let salt = album.password_salt;
+  // Setting a password or replacing the link signs out everyone already in.
+  const cut = body.rotate === true || (typeof body.password === 'string' && !!body.password.trim());
   if (body.password === null) {
     hash = null;
     salt = null;
@@ -451,9 +484,9 @@ admin.post('/albums/:id/share', async (c) => {
   }
 
   await c.env.DB.prepare(
-    `UPDATE albums SET share_token = ?, password_hash = ?, password_salt = ? WHERE id = ?`,
+    `UPDATE albums SET share_token = ?, password_hash = ?, password_salt = ?, access_from = CASE WHEN ? THEN ? ELSE access_from END WHERE id = ?`,
   )
-    .bind(shareToken, hash, salt, albumId)
+    .bind(shareToken, hash, salt, cut ? 1 : 0, Date.now(), albumId)
     .run();
   return c.json({ shareToken, hasPassword: !!hash });
 });

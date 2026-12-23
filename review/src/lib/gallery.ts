@@ -1,6 +1,6 @@
 import { rawMatch, talentGroupName } from '../../shared/names';
 import type { Env } from '../types';
-import { inCurated, curatedSections, type CuratedLink } from './curated';
+import { inCurated, curatedSections, followedBy, type CuratedLink } from './curated';
 import { videosFor } from './videos';
 import { listFinals, type FinalRow } from './finals';
 
@@ -149,6 +149,7 @@ export async function buildGallery(env: Env, o: Options) {
     reviewerId: o.reviewerId,
     ...(curated ? { curated: { title: curated.title, sections: curatedSections(curated, images) } } : {}),
     me: { id: o.reviewerId, name: me?.display_name ?? '' },
+    ...(o.admin ? { followed: await followedBy(env, o.projectId) } : {}),
     albums: albums.map((a) => ({
       id: a.id,
       name: a.name,
