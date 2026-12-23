@@ -43,9 +43,3 @@ export function slugify(input: string): string {
 export function normalizeEmail(email: string): string {
   return email.normalize('NFC').trim().toLowerCase();
 }
-
-/** Filename minus its final extension — what Capture One matches a RAW against. */
-export function baseName(filename: string): string {
-  const i = filename.lastIndexOf('.');
-  return i > 0 ? filename.slice(0, i) : filename;
-}

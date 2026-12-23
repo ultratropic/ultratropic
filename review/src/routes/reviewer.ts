@@ -1,7 +1,6 @@
 import { Hono, type Context } from 'hono';
-import { getCookie } from 'hono/cookie';
 import { ulid, normalizeEmail } from '../lib/ids';
-import { verifyPassword, unsign } from '../lib/crypto';
+import { verifyPassword } from '../lib/crypto';
 import { listNotes, addNote, noteImage, resolveNote, deleteNote } from '../lib/notes';
 import {
   issueReviewerCookie,
@@ -10,8 +9,6 @@ import {
   canSeeAlbum,
   overLimit,
   visitor,
-  cookieName,
-  dropCookie,
   withoutRevoked,
 } from '../lib/auth';
 import { buildGallery } from '../lib/gallery';
@@ -81,10 +78,6 @@ export const byCuratedToken: Resolve = async (env, token) => {
   const found = await curatedByToken(env, token);
   return found ? { project: found.project, album: null, curated: found.link } : null;
 };
-
-// Before guests, a password let you in for 30 minutes to type a name. No longer
-// issued; still honoured by /join and cleared there, for pages opened before.
-const UNLOCK_COOKIE = 'rv_unlock';
 
 const scopeOf = (t: Target) =>
   t.curated ? `curated:${t.curated.id}` : t.album ? `album:${t.album.id}` : `project:${t.project.id}`;
@@ -245,13 +238,9 @@ export function reviewerRoutes(resolve: Resolve) {
       return c.json({ error: 'too many attempts' }, 429);
     }
 
-    // Behind a password, only someone who already got in (a guest of this link,
-    // or a pre-guest unlock cookie) may name themselves.
+    // Behind a password, only someone who already got in (a guest of this link) may name themselves.
     const prior = await liveSession(c, t);
-    if (passwordFor(t) && !(prior && covers(prior, t))) {
-      const unlock = await unsign<{ scope: string }>(getCookie(c, cookieName(c, UNLOCK_COOKIE)), c.env.COOKIE_SECRET);
-      if (unlock?.scope !== scopeOf(t)) return c.json({ error: 'locked' }, 403);
-    }
+    if (passwordFor(t) && !(prior && covers(prior, t))) return c.json({ error: 'locked' }, 403);
 
     const body = await c.req
       .json<{ name?: string; email?: string }>()
@@ -293,7 +282,6 @@ export function reviewerRoutes(resolve: Resolve) {
         ? { ...prior, rid: reviewerId }
         : { rid: reviewerId, pid: t.project.id, all: false, albums: [] as string[] };
     await issueReviewerCookie(c, extend(base, t));
-    dropCookie(c, UNLOCK_COOKIE);
 
     return c.json({ name: existing?.display_name ?? name, returning: !!existing });
   });

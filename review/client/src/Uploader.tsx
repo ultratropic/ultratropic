@@ -73,7 +73,7 @@ export default function Uploader({
   const [skipExisting, setSkipExisting] = useState(true);
   const [progress, setProgress] = useState<Progress | null>(null);
   const [over, setOver] = useState(false);
-  useEffect(() => { onProgress?.(progress); }, [progress]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { onProgress?.(progress); }, [progress]);
   const [reading, setReading] = useState(false);
   const [error, setError] = useState('');
   /** Formats (by extension) this browser turned out not to decode, e.g. HEIC in Chrome. */

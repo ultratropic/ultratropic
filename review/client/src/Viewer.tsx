@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Img } from './Grid';
 import Photo from './Photo';
+import { Tick } from './icons';
 import Menu from './Menu';
-import NotesPanel, { pinNumbers, COLORS, type Note, type NoteInput, type NotesApi, type Shape, type Tool } from './NotesPanel';
+import NotesPanel, { pinNumbers, COLORS, type NoteInput, type NotesApi, type Tool } from './NotesPanel';
+import type { Note, Shape } from '../../shared/notes';
 import { anchorOf, geometry, HALO, HALO_COLOR, STROKE } from './marks';
 import { ApiError } from './api';
-import { attempt, num } from './ui';
+import { attempt, lockScroll, num } from './ui';
 
 const SWIPE_DISTANCE = 60;   // px: a deliberate horizontal drag
 const SWIPE_VELOCITY = 0.45; // px/ms: or a quick flick
@@ -279,7 +281,7 @@ export default function Viewer({
     setActiveNote(null);
     liveRef.current = null;
     setLive(null);
-  }, [img?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [img?.id]);
 
   // Every change to unfinished work is kept in the browser at once, under its photo.
   useEffect(() => {
@@ -319,7 +321,7 @@ export default function Viewer({
       .then((list) => { if (live) { setNotesFor({ imageId, list }); report(imageId, list); } })
       .catch(() => { if (live) setNotesError('Could not load notes.'); });
     return () => { live = false; };
-  }, [notesApi, notesOpen, img?.id, report]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [notesApi, notesOpen, img?.id, report]);
 
   // Others' notes and replies appear while the panel is open. An answer asked for
   // before one of your own changes went through is stale, and dropped.
@@ -341,7 +343,7 @@ export default function Viewer({
         .catch(() => { /* try again next time */ });
     }, 15_000);
     return () => { live = false; clearInterval(t); };
-  }, [notesApi, notesOpen, img?.id, report]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [notesApi, notesOpen, img?.id, report]);
 
   const toggleNotes = useCallback((open?: boolean) => {
     setNotesOpen((v) => {
@@ -413,7 +415,7 @@ export default function Viewer({
         storeWork(workScope, imageId, { ...loadWork(workScope, imageId), pin: null });
       }
     };
-  }, [img?.id, saveWork]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [img?.id, saveWork]);
 
   // So does closing or reloading the tab: keepalive lets the request outlive the page.
   useEffect(() => {
@@ -468,17 +470,7 @@ export default function Viewer({
     }
   }, [index, images]);
 
-  useEffect(() => {
-    const html = document.documentElement;
-    const prevBody = document.body.style.overflow;
-    const prevHtml = html.style.overflow;
-    document.body.style.overflow = 'hidden';
-    html.style.overflow = 'hidden';
-    return () => {
-      document.body.style.overflow = prevBody;
-      html.style.overflow = prevHtml;
-    };
-  }, []);
+  useEffect(() => lockScroll(), []);
 
   // While it's open the page behind can't be reached, by Tab or a screen reader. What
   // opens later over it (a window, a message with Undo) isn't part of that page.
@@ -1033,9 +1025,7 @@ export default function Viewer({
                 onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
               >
                 {img.final && (
-                  <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-                    <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                  <Tick size={12} />
                 )}
                 {img.final ? 'In Final selects' : 'Add to Final selects'}
               </button>

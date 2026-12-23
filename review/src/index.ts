@@ -17,12 +17,6 @@ import bulkRoutes from './routes/bulk';
 const app = new Hono<{ Bindings: Env; Variables: Vars }>();
 
 /**
- * On every response: nobody may frame the app (a click-hijacking defence for
- * the owner's delete/reset buttons); the secret-bearing /p/ and /a/ URLs are
- * never sent as a referrer to another site; browsers must not guess content
- * types; and this host is HTTPS-only.
- */
-/**
  * Content Security Policy: the page may only run scripts, open workers and
  * make requests to this site itself — so even if something slipped past the
  * escaping (a note, a name, a link), no outside script could load or run.
@@ -31,6 +25,12 @@ const app = new Hono<{ Bindings: Env; Variables: Vars }>();
  */
 const CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
 
+/**
+ * On every response: nobody may frame the app (a click-hijacking defence for
+ * the owner's delete/reset buttons); the secret-bearing /p/ and /a/ URLs are
+ * never sent as a referrer to another site; browsers must not guess content
+ * types; and this host is HTTPS-only.
+ */
 app.use('*', async (c, next) => {
   await next();
   // Responses from the asset store or cache can have immutable headers.

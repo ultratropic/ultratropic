@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { smooth } from './ui';
-
-/** A mark on the photo; every coordinate is a fraction of its width or height. */
-export type Shape =
-  | { t: 'pen'; c: string; p: Array<[number, number]> }
-  | { t: 'ellipse' | 'arrow'; c: string; a: [number, number]; b: [number, number] };
+import type { Note, Shape } from '../../shared/notes';
 
 export type Tool = 'pin' | 'pen' | 'ellipse' | 'arrow';
 
@@ -17,21 +13,6 @@ const TOOLS: Array<{ key: Tool; label: string; icon: string }> = [
   { key: 'ellipse', label: 'Circle', icon: 'M8 3c3.6 0 6 2.2 6 5s-2.4 5-6 5-6-2.2-6-5 2.4-5 6-5z' },
   { key: 'arrow', label: 'Arrow', icon: 'M3 13L13 3M7 3h6v6' },
 ];
-
-export interface Note {
-  id: string;
-  parentId: string | null;
-  /** Pin position as a fraction of the photo's width and height; null for a general note. */
-  x: number | null;
-  y: number | null;
-  body: string;
-  shapes: Shape[] | null;
-  author: string;
-  mine: boolean;
-  createdAt: number;
-  resolvedAt: number | null;
-  resolvedBy: string | null;
-}
 
 export interface NoteInput { x?: number; y?: number; body: string; parentId?: string; shapes?: Shape[] }
 

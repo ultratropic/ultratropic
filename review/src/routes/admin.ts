@@ -1,6 +1,7 @@
 import { Hono } from 'hono';
 import { ulid, token } from '../lib/ids';
 import { albumNamed } from '../lib/albums';
+import { dropFiles } from '../lib/files';
 import { hashPassword, timingSafeEqual } from '../lib/crypto';
 import { issueOwnerCookie, clearAdminCookie, overLimit, visitor } from '../lib/auth';
 import { owner } from '../lib/owner';
@@ -95,22 +96,6 @@ admin.post('/projects', async (c) => {
   return c.json({ id, slug, name, url: `/p/${slug}` }, 201);
 });
 
-/** Albums for a project, with per-album counts for the dashboard and album index. */
-admin.get('/projects/:id/albums', async (c) => {
-  const projectId = c.req.param('id');
-  const { results } = await c.env.DB.prepare(
-    `SELECT a.id, a.name, a.slug, a.seq, a.created_at,
-            a.password_hash IS NOT NULL AS has_password,
-            (SELECT COUNT(*) FROM images i WHERE i.album_id = a.id) AS image_count
-       FROM albums a
-      WHERE a.project_id = ?
-      ORDER BY a.seq`,
-  )
-    .bind(projectId)
-    .all();
-  return c.json({ albums: results });
-});
-
 /** Called by the uploader before sending files: resolves a folder name to an album, idempotently. */
 admin.post('/projects/:id/albums', async (c) => {
   const projectId = c.req.param('id');
@@ -134,31 +119,32 @@ admin.delete('/projects/:id', async (c) => {
     .first<{ id: string; name: string }>();
   if (!project) return c.json({ error: 'project not found' }, 404);
 
-  // Drop the blobs first. A failure here leaves rows intact, so a retry still
-  // knows which objects to clean up; the reverse would orphan them forever.
-  const { results: keys } = await c.env.DB.prepare(
-    `SELECT thumb_key, preview_key FROM images WHERE project_id = ?`,
-  )
+  const { results: photos } = await c.env.DB.prepare(`SELECT thumb_key, preview_key FROM images WHERE project_id = ?`)
     .bind(projectId)
     .all<{ thumb_key: string; preview_key: string }>();
-
-  const allKeys = keys.flatMap((k) => [k.thumb_key, k.preview_key]);
-  for (let i = 0; i < allKeys.length; i += 900) {
-    await c.env.BUCKET.delete(allKeys.slice(i, i + 900));
-  }
+  const { results: videos } = await c.env.DB.prepare(`SELECT key, poster_key FROM videos WHERE project_id = ?`)
+    .bind(projectId)
+    .all<{ key: string; poster_key: string | null }>();
+  const files = await dropFiles(
+    c.env,
+    [...photos.flatMap((p) => [p.thumb_key, p.preview_key]), ...videos.flatMap((v) => [v.key, v.poster_key])],
+    { by: 'project_id', id: projectId },
+  );
 
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM finals     WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM notes      WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM images     WHERE project_id = ?`).bind(projectId),
+    c.env.DB.prepare(`DELETE FROM videos     WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM view_links WHERE project_id = ?`).bind(projectId),
+    c.env.DB.prepare(`DELETE FROM curated_links WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM reviewers  WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM albums     WHERE project_id = ?`).bind(projectId),
     c.env.DB.prepare(`DELETE FROM projects   WHERE id = ?`).bind(projectId),
   ]);
 
-  return c.json({ deleted: project.name, images: keys.length, blobs: allKeys.length });
+  return c.json({ deleted: project.name, images: photos.length, files });
 });
 
 /**
@@ -403,7 +389,7 @@ admin.delete('/images/:id', async (c) => {
     .first<{ id: string; thumb_key: string; preview_key: string }>();
   if (!img) return c.json({ error: 'image not found' }, 404);
 
-  await c.env.BUCKET.delete([img.thumb_key, img.preview_key]);
+  await dropFiles(c.env, [img.thumb_key, img.preview_key], { by: 'id', id: img.id });
   await c.env.DB.batch([
     c.env.DB.prepare(`DELETE FROM selections WHERE image_id = ?`).bind(img.id),
     c.env.DB.prepare(`DELETE FROM finals WHERE image_id = ?`).bind(img.id),
@@ -427,10 +413,7 @@ admin.delete('/albums/:id', async (c) => {
   )
     .bind(albumId)
     .all<{ thumb_key: string; preview_key: string }>();
-  const allKeys = keys.flatMap((k) => [k.thumb_key, k.preview_key]);
-  for (let i = 0; i < allKeys.length; i += 900) {
-    await c.env.BUCKET.delete(allKeys.slice(i, i + 900));
-  }
+  await dropFiles(c.env, keys.flatMap((k) => [k.thumb_key, k.preview_key]), { by: 'album_id', id: albumId });
 
   await c.env.DB.batch([
     c.env.DB.prepare(

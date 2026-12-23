@@ -11,7 +11,7 @@ export default class ErrorBoundary extends Component<{ children: ReactNode }, { 
   render() {
     if (!this.state.broken) return this.props.children;
     return (
-      <div className="wrap" role="alert" style={{ maxWidth: 380 }}>
+      <div className="wrap message" role="alert">
         <h1>Something went wrong</h1>
         <p className="sub">Selects and notes you've already saved are safe. Reload the page to carry on.</p>
         <button onClick={() => location.reload()}>Reload</button>

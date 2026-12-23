@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Photo from './Photo';
+import { DownloadIcon, Tick } from './icons';
 
 export interface Img {
   id: string;
@@ -355,10 +356,7 @@ export default function Grid({
                   title="Download"
                   onClick={(e) => { e.stopPropagation(); onDownload(img); }}
                 >
-                  <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-                    <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor"
-                      strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-                  </svg>
+                  <DownloadIcon />
                 </button>
               )}
               {onDelete && (
@@ -380,9 +378,7 @@ export default function Grid({
                   onClick={(e) => { e.stopPropagation(); onFinal(img.id); }}
                 >
                   {img.final ? (
-                    <svg viewBox="0 0 16 16" width="11" height="11" aria-hidden="true">
-                      <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-                    </svg>
+                    <Tick size={11} />
                   ) : <span aria-hidden="true">+</span>}
                   Final
                 </button>

@@ -5,6 +5,8 @@ import Logo from './Logo';
 import { Cover } from './Photo';
 import { brand } from './brand';
 import Menu, { CopyItem } from './Menu';
+import { ListIcon } from './icons';
+import { confirmArchive, deleteProject, saveArchived } from './projectActions';
 import { num } from './ui';
 import Sheet from './Sheet';
 
@@ -29,7 +31,7 @@ function EmailLogin({ onBack }: { onBack?: () => void }) {
   }
 
   return (
-    <div className="wrap" style={{ maxWidth: 340 }}>
+    <div className="wrap sign-in">
       <Logo width={150} style={{ marginBottom: 14 }} />
       {sent ? (
         <>
@@ -82,7 +84,7 @@ function PasswordLogin({ onDone, onEmail }: { onDone: () => void; onEmail: () =>
   }
 
   return (
-    <div className="wrap" style={{ maxWidth: 340 }}>
+    <div className="wrap sign-in">
       <Logo width={150} style={{ marginBottom: 14 }} />
       <p className="sub">Review · Admin</p>
       <form onSubmit={submit}>
@@ -207,7 +209,7 @@ export default function App() {
 
   useEffect(() => {
     void start();
-  }, [load]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [load]);
 
   /** Signed out shows the sign-in page; a dropped connection says so instead. */
   async function start() {
@@ -224,7 +226,7 @@ export default function App() {
 
   if (offline && (!authed || (!viewing && !loaded))) {
     return (
-      <div className="wrap" style={{ maxWidth: 380 }}>
+      <div className="wrap message">
         <Logo width={150} style={{ marginBottom: 44 }} />
         <h1>Couldn't load your projects</h1>
         <p className="sub">Check your connection and try again.</p>
@@ -253,35 +255,16 @@ export default function App() {
     e.preventDefault();
     setViewing(id);
   };
-  /** Moves a project into Archive, or back, once confirmed. Optimistic; a failure puts it back. */
+  /** Moves a project into Archive, or back, once confirmed. Shown at once; a failure puts it back. */
   const setArchived = async (p: Project, archived: boolean) => {
-    const ok = window.confirm(archived
-      ? `Archive "${p.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
-      : `Restore "${p.name}" to your project list?`);
-    if (!ok) return;
-    const was = p.archived_at;
-    setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: archived ? Date.now() : null } : x)));
-    try {
-      await api(`/api/admin/projects/${p.id}/settings`, { method: 'POST', body: JSON.stringify({ archived }) });
-    } catch (err) {
-      setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: was } : x)));
-      window.alert(`Couldn't ${archived ? 'archive' : 'restore'} "${p.name}": ${(err as Error).message}`);
-    }
+    if (!confirmArchive(p.name, archived)) return;
+    const show = (at: number | null) => setProjects((list) => list.map((x) => (x.id === p.id ? { ...x, archived_at: at } : x)));
+    show(archived ? Date.now() : null);
+    if (!(await saveArchived(p, archived))) show(p.archived_at);
   };
-  /** Deletes a project for good: says exactly what goes, then asks for DELETE to be typed. */
-  const deleteProject = async (p: Project) => {
-    const ok = window.confirm(
-      `Delete "${p.name}"?\n\n${p.album_count} ${p.album_count === 1 ? 'album' : 'albums'} and ${num(p.image_count)} photos will be permanently removed, ` +
-      `along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
-      (archive ? '' : '\n\nTo keep it out of the way instead, choose Archive.'),
-    );
-    if (!ok) return;
-    if (window.prompt(`To delete "${p.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
-    try {
-      await api(`/api/admin/projects/${p.id}`, { method: 'DELETE' });
+  const remove = async (p: Project) => {
+    if (await deleteProject({ ...p, albums: p.album_count, photos: p.image_count, archived: !!p.archived_at })) {
       setProjects((list) => list.filter((x) => x.id !== p.id));
-    } catch (err) {
-      window.alert(`Couldn't delete "${p.name}": ${(err as Error).message}`);
     }
   };
   const archivedCount = projects.filter((p) => p.archived_at).length;
@@ -295,7 +278,7 @@ export default function App() {
           <button role="menuitem" onClick={() => { close(); void setArchived(p, !p.archived_at); }}>
             {p.archived_at ? 'Restore to Projects' : 'Archive'}
           </button>
-          <button role="menuitem" className="danger" onClick={() => { close(); void deleteProject(p); }}>
+          <button role="menuitem" className="danger" onClick={() => { close(); void remove(p); }}>
             Delete project
           </button>
         </>
@@ -335,11 +318,7 @@ export default function App() {
           <div className="view-toggle" role="group" aria-label="Layout">
             <button className={layout === 'list' ? 'on' : ''} aria-pressed={layout === 'list'}
               aria-label="List view" title="List view" onClick={() => chooseLayout('list')}>
-              <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-                <rect x="2" y="3" width="12" height="2" rx="1" />
-                <rect x="2" y="7" width="12" height="2" rx="1" />
-                <rect x="2" y="11" width="12" height="2" rx="1" />
-              </svg>
+              <ListIcon />
             </button>
             <button className={layout === 'grid' ? 'on' : ''} aria-pressed={layout === 'grid'}
               aria-label="Grid view" title="Grid view" onClick={() => chooseLayout('grid')}>

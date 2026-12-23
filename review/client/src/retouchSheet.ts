@@ -7,7 +7,8 @@
  * ZIP of the marked-up JPEGs plus a text file of the notes, for retouchers
  * who'd rather lay the marks over the RAW in Photoshop.
  */
-import { pinNumbers, type Note } from './NotesPanel';
+import { pinNumbers } from './NotesPanel';
+import type { Note } from '../../shared/notes';
 import { geometry, HALO, HALO_COLOR, STROKE } from './marks';
 import { buildZip, jpegName, safeSegment, save } from './download';
 
@@ -19,6 +20,7 @@ export interface SheetFrame {
 }
 export type ProjectNote = Note & { imageId: string };
 
+// --note and --note-done in styles.css: a canvas can't read those.
 const PIN = '#f5c400';
 const PIN_DONE = '#6e6e6e';
 const JPEG_QUALITY = 0.9;

@@ -1,4 +1,5 @@
 import { ulid } from './ids';
+import type { Note, Shape } from '../../shared/notes';
 import type { Env } from '../types';
 
 /**
@@ -8,11 +9,6 @@ import type { Env } from '../types';
  * Visibility follows selections: a hidden reviewer's notes are seen only by
  * the owner and by themselves.
  */
-
-/** A mark on the photo; every coordinate is a fraction of its width or height. */
-export type Shape =
-  | { t: 'pen'; c: string; p: Array<[number, number]> }
-  | { t: 'ellipse' | 'arrow'; c: string; a: [number, number]; b: [number, number] };
 
 const COLOR = /^#[0-9a-f]{6}$/i;
 const MAX_SHAPES = 30;
@@ -43,23 +39,9 @@ function cleanShapes(v: unknown): Shape[] | null {
   return out;
 }
 
-export interface NoteOut {
-  id: string;
-  parentId: string | null;
-  x: number | null;
-  y: number | null;
-  body: string;
-  shapes: Shape[] | null;
-  author: string;
-  mine: boolean;
-  createdAt: number;
-  resolvedAt: number | null;
-  resolvedBy: string | null;
-}
-
 const MAX_BODY = 2000;
 
-export async function listNotes(env: Env, imageId: string, viewerId: string, admin: boolean): Promise<NoteOut[]> {
+export async function listNotes(env: Env, imageId: string, viewerId: string, admin: boolean): Promise<Note[]> {
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.parent_id, n.x, n.y, n.body, n.shapes, n.created_at, n.resolved_at, n.reviewer_id,
             r.display_name AS author,
@@ -95,7 +77,7 @@ export async function listNotes(env: Env, imageId: string, viewerId: string, adm
 }
 
 /** Every note in a project, for the owner's retouch sheet and exports, in creation order. */
-export async function listProjectNotes(env: Env, projectId: string, viewerId: string): Promise<Array<NoteOut & { imageId: string }>> {
+export async function listProjectNotes(env: Env, projectId: string, viewerId: string): Promise<Array<Note & { imageId: string }>> {
   const { results } = await env.DB.prepare(
     `SELECT n.id, n.image_id, n.parent_id, n.x, n.y, n.body, n.shapes, n.created_at, n.resolved_at, n.reviewer_id,
             r.display_name AS author, rb.display_name AS resolver
@@ -131,7 +113,7 @@ export async function listProjectNotes(env: Env, projectId: string, viewerId: st
  * A frame's notes as one line of text for a CSV: pinned notes by number, as on
  * screen, then general ones; replies after their note; resolved ones marked.
  */
-export function notesLine(notes: Array<Pick<NoteOut, 'id' | 'parentId' | 'x' | 'body' | 'shapes' | 'author' | 'resolvedAt'>>): string {
+export function notesLine(notes: Array<Pick<Note, 'id' | 'parentId' | 'x' | 'body' | 'shapes' | 'author' | 'resolvedAt'>>): string {
   const numbers = new Map<string, number>();
   for (const n of notes) if (!n.parentId && n.x !== null) numbers.set(n.id, numbers.size + 1);
   const top = notes.filter((n) => !n.parentId);

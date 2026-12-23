@@ -44,7 +44,7 @@ export default function ReviewerApp({ base }: { base: string }) {
 
   if (failed === 'offline') {
     return (
-      <div className="wrap" style={{ maxWidth: 380 }}>
+      <div className="wrap message">
         <Logo width={150} style={{ marginBottom: 44 }} />
         <h1>Couldn't open the gallery</h1>
         <p className="sub">Your link is fine. Check your connection and try again.</p>
@@ -54,7 +54,7 @@ export default function ReviewerApp({ base }: { base: string }) {
   }
   if (failed === 'gone') {
     return (
-      <div className="wrap" style={{ maxWidth: 380 }}>
+      <div className="wrap message">
       <Logo width={150} style={{ marginBottom: 44 }} />
         <h1>Not found</h1>
         <p className="sub">This link is no longer active.</p>
@@ -88,7 +88,7 @@ function Unlock({ base, title, onDone }: { base: string; title: string; onDone: 
   }
 
   return (
-    <div className="wrap" style={{ maxWidth: 380 }}>
+    <div className="wrap message">
       <Logo width={150} style={{ marginBottom: 44 }} />
       <h1>{title}</h1>
       <p className="sub">This gallery is password protected.</p>

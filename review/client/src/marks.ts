@@ -1,4 +1,4 @@
-import type { Shape } from './NotesPanel';
+import type { Shape } from '../../shared/notes';
 
 /**
  * Geometry for drawn marks, shared by the viewer (SVG) and the retouch sheet

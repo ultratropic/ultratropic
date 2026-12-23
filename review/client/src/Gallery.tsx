@@ -1,43 +1,25 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api, ApiError } from './api';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { api } from './api';
 import Grid, { initialsOf, type Img, type Picker } from './Grid';
 import Viewer from './Viewer';
-import type { Note, NotesApi } from './NotesPanel';
 import Uploader from './Uploader';
-import Sheet from './Sheet';
-import LinkAccess from './LinkAccess';
-import SharePanel, { type ShareState } from './SharePanel';
+import SharePanel from './SharePanel';
+import ShareSheet from './ShareSheet';
+import Sidebar, { type Mode } from './Sidebar';
 import Stats from './Stats';
-import CopyLink from './CopyLink';
 import Logo from './Logo';
 import { useNoZoom } from './useNoZoom';
 import type { Progress } from './uploadPipeline';
-import { downloadOne, downloadZip, estimate, save } from './download';
+import { downloadOne, downloadZip, estimate } from './download';
 import NameGate from './NameGate';
 import Menu, { CopyItem } from './Menu';
 import EditDetails, { type Details } from './EditDetails';
-import { attempt, num, smooth } from './ui';
+import { DownloadIcon, ListIcon, Tick } from './icons';
+import { attempt, num } from './ui';
 import type { ProjectNote } from './retouchSheet';
+import { useGalleryData, type FinalState, type GalleryData, type GalleryImg, type RemovedFinal } from './useGalleryData';
+import { filterName, viewFromUrl, viewToQuery, type Filter } from './view';
 import { talentGroupName, talentLabel, groupFromBoard, type TalentGroup } from '../../shared/names';
-
-export interface GalleryImg extends Img {
-  album: number;
-  selects: number;
-  mine: boolean;
-  dup: boolean;
-  /** Casting: 'men', 'women' or 'kids' when set for the person. */
-  group?: TalentGroup | null;
-  /** You added it to Final selects (a reviewer may take out only their own). */
-  finalMine?: boolean;
-}
-
-/** A frame just taken out, as it was, so Undo can put it back under the same name (owner). */
-interface RemovedFinal { id: string; by: string | null; at: number }
-/** One frame in Final selects, from the server. */
-interface FinalRow { id: string; by: string | null; mine: boolean }
-const finalState = (f?: FinalRow) =>
-  f ? { final: true, finalBy: f.mine ? 'You' : f.by, finalMine: f.mine } : { final: false, finalBy: null, finalMine: false };
-type FinalState = ReturnType<typeof finalState>;
 
 /**
  * A small preview under the pointer while dragging (the whole tile would hide
@@ -74,80 +56,6 @@ const GROUPS: Array<{ key: TalentGroup; label: string }> = [
   { key: 'men', label: 'Men' }, { key: 'women', label: 'Women' }, { key: 'kids', label: 'Kids' },
 ];
 
-interface Album extends ShareState { id: string; name: string; slug: string }
-interface Reviewer { id: string; name: string; isMe: boolean; count: number; lastSeen?: number; hidden?: boolean }
-
-interface GalleryData {
-  project: {
-    id: string; name: string; slug: string | null; previewEdge: number;
-    hasPassword?: boolean; coverImageId?: string | null;
-    /** Owner only: moved off the project list into Archive. */
-    archived?: boolean;
-    /** Whether reviewers get download buttons. The owner always does. */
-    allowDownloads: boolean;
-    /** A casting shows people: names under photos, portfolio links, a brief. */
-    kind: 'shoot' | 'casting';
-    brief: string | null;
-  };
-  me: { id: string; name: string };
-  /** Owner only: the client pages that follow each reviewer's selects, by title. */
-  followed?: Record<string, string[]>;
-  albums: Album[];
-  reviewers: Reviewer[];
-  selectionsByReviewer: Record<string, string[]>;
-  /** The project's shared Final selects. Not on view-only or curated links. */
-  finals?: FinalRow[];
-  rows: unknown[][];
-  /** View-only links: where the page opens — one person's selects, or (null) everyone's. */
-  view?: { person: string | null; finals?: boolean };
-  /** Casting videos of the people this page shows (src/poster are /i/ keys). */
-  videos?: Array<{ id: string; name: string; src: string; poster: string | null; w: number; h: number; duration: number | null; kind?: 'video' | 'photo'; caption?: string | null }>;
-  /** Curated links (/c/): titled sections of chosen people, each with its photos' ids. */
-  curated?: { title: string | null; sections: Array<{ title: string; ids: string[] }> };
-}
-
-export type Filter =
-  | { kind: 'all' }
-  | { kind: 'mine' }
-  | { kind: 'any' }
-  /** The project's shared Final selects: one list everyone signed in builds together. */
-  | { kind: 'final' }
-  /** Frames with retouch notes. */
-  | { kind: 'notes' }
-  | { kind: 'dup' }
-  | { kind: 'reviewer'; id: string };
-
-/** ?show=final | mine | all | notes | duplicates | stats, or ?person=<id>. Absent means all photos. */
-function viewFromUrl(): { filter: Filter; stats: boolean } {
-  const q = new URLSearchParams(location.search);
-  const person = q.get('person');
-  if (person) return { filter: { kind: 'reviewer', id: person }, stats: false };
-  switch (q.get('show')) {
-    case 'mine': return { filter: { kind: 'mine' }, stats: false };
-    case 'final': return { filter: { kind: 'final' }, stats: false };
-    // ♥♥+ and Everyone are gone; links made with them open on all selects.
-    case 'all': case '2plus': case 'everyone': return { filter: { kind: 'any' }, stats: false };
-    case 'notes': return { filter: { kind: 'notes' }, stats: false };
-    case 'duplicates': return { filter: { kind: 'dup' }, stats: false };
-    case 'stats': return { filter: { kind: 'all' }, stats: true };
-    default: return { filter: { kind: 'all' }, stats: false };
-  }
-}
-
-function viewToQuery(filter: Filter, stats: boolean): string {
-  if (stats) return '?show=stats';
-  switch (filter.kind) {
-    case 'mine': return '?show=mine';
-    case 'any': return '?show=all';
-    case 'final': return '?show=final';
-    case 'notes': return '?show=notes';
-    case 'dup': return '?show=duplicates';
-    case 'reviewer': return `?person=${filter.id}`;
-    default: return '';
-  }
-}
-
-
 /** A board's agency for a casting caption: "Wilhelmina — Men" reads as "Wilhelmina". */
 const agencyLabel = (albumName: string | undefined) => albumName?.split(/\s+[—–-]\s+/)[0]?.trim() || albumName || null;
 /**
@@ -182,8 +90,6 @@ export default function Gallery({
    */
   viewOnly?: boolean;
 }) {
-  const [data, setData] = useState<GalleryData | null>(null);
-  const [images, setImages] = useState<GalleryImg[]>([]);
   const [openIndex, setOpenIndex] = useState<number | null>(null);
   const [frozenIds, setFrozenIds] = useState<string[] | null>(null);
   const liveListRef = useRef<GalleryImg[]>([]);
@@ -228,8 +134,6 @@ export default function Gallery({
   const [agency, setAgency] = useState<string | null>(null);
   /** Casting: Men / Women / Kids, on top of whichever filter is on. */
   const [who, setWho] = useState<'all' | TalentGroup>('all');
-  /** Owner: view-only links already fetched this visit, by reviewer id ('all' = everyone's selects). */
-  const [viewTokens, setViewTokens] = useState<Record<string, string>>({});
   useNoZoom();
   /** A curated link (/c/<token>): its sections, no sidebar, no filters. */
   const curatedLink = base.startsWith('/api/c/');
@@ -241,7 +145,7 @@ export default function Gallery({
     return { shared: q.get('shared') === '1', album: q.get('album') };
   });
   const [shareNote, setShareNote] = useState(arrival.shared && !admin);
-  const [mode, setMode] = useState<'browse' | 'upload' | 'stats'>(initialView.stats ? 'stats' : 'browse');
+  const [mode, setMode] = useState<Mode>(initialView.stats ? 'stats' : 'browse');
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const [filter, setFilter] = useState<Filter>(initialView.filter);
@@ -251,144 +155,46 @@ export default function Gallery({
   const [upload, setUpload] = useState<Progress | null>(null);
   const uploading = !!upload && upload.phase !== 'done';
   const uploadFailed = upload?.phase === 'done' ? upload.failedFiles.length + upload.left.length : 0;
-  const [selectedBy, setSelectedBy] = useState<Record<string, string[]>>({});
   const [sharing, setSharing] = useState<string | null>(null);
   const [dl, setDl] = useState<{ done: number; total: number; label: string; error?: string; doneText?: string } | null>(null);
   const [sheetResolved, setSheetResolved] = useState(false);
   const dlAbort = useRef<AbortController | null>(null);
   /** Phones: the sidebar lives behind this full-screen menu. */
   const [menuOpen, setMenuOpen] = useState(false);
-  const [c1Help, setC1Help] = useState(false);
-  /** Owner: rarely used project settings (downloads, casting, reset, delete), folded at the foot of Share & export. */
-  const [settingsOpen, setSettingsOpen] = useState(false);
   /** Owner: the Share & export window. */
   const [shareOpen, setShareOpen] = useState(false);
   /** Owner, casting: the photo whose details are being edited. */
   const [editing, setEditing] = useState<GalleryImg | null>(null);
-  /** The other people's selects: folded for reviewers, and for the owner once the list is long (null = decide by the view). */
-  const [peopleOpen, setPeopleOpen] = useState<boolean | null>(null);
-  /** Sidebar album groups ("Day 1 · Look 01" → under "Day 1"), opened or closed by hand. */
-  const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
   /** Casting: narrow the view to names containing this. */
   const [query, setQuery] = useState('');
   const [editingBrief, setEditingBrief] = useState<string | null>(null);
   const sectionRefs = useRef<Array<HTMLElement | null>>([]);
-  const sideRef = useRef<HTMLElement | null>(null);
-  const imagesRef = useRef<GalleryImg[]>([]);
-  useEffect(() => { imagesRef.current = images; }, [images]);
 
-  const [loadError, setLoadError] = useState('');
   const viewOpened = useRef(false);
 
-  /**
-   * Signed out under our feet: a reviewer who was removed, or an owner whose
-   * session expired. Reloading shows the join or sign-in screen instead of
-   * hearts that silently flip back; unfinished notes are kept in the browser
-   * and saved once signed in again.
-   */
-  const onRemoved = useCallback((err: unknown) => {
-    if (err instanceof ApiError && err.status === 401) {
-      location.reload();
-      return true;
-    }
-    return false;
-  }, []);
-
-  const loadSeq = useRef(0);
-  const loadGallery = useCallback(async () => {
-    const seq = ++loadSeq.current;
-    const epoch = changesEpoch.current;
-    let d: GalleryData;
-    try {
-      d = await api<GalleryData>(`${base}/gallery`);
-      if (seq !== loadSeq.current) return; // a newer load is on its way
-    } catch (err) {
-      if (seq !== loadSeq.current || onRemoved(err)) return;
-      if (imagesRef.current.length > 0) {
-        toastRef.current("Couldn't refresh the photos. Check your connection and reload the page.");
-        return;
+  const {
+    data, setData, images, setImages, imagesRef, selectedBy, loadGallery, loadError, retry,
+    toast, setToast, showToast, needName, nameAsk, setNameAsk, cancelName,
+    notesApi, onNotesChanged, toggle, sendFinals, deleteImage,
+  } = useGalleryData({
+    base, admin, viewOnly, finalsOn,
+    onLoad: (d) => {
+      if (d.curated) document.title = d.curated.title ? `${d.curated.title} · ${d.project.name}` : d.project.name;
+      if (viewOnly) {
+        document.title = `${d.view?.finals ? 'Final selects' : 'Selects'} · ${d.project.name}`;
+        // First load only: open on the selects the link was made for.
+        if (!viewOpened.current) {
+          viewOpened.current = true;
+          setFilter(d.view?.finals ? { kind: 'all' } : d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
+        }
       }
-      setLoadError(err instanceof ApiError && err.status === 404
-        ? viewOnly ? 'This link is no longer active.' : 'This project no longer exists.'
-        : 'Could not load the gallery. Check your connection and try again.');
-      return;
-    }
-    setData(d);
-    if (d.curated) document.title = d.curated.title ? `${d.curated.title} · ${d.project.name}` : d.project.name;
-    if (viewOnly) {
-      document.title = `${d.view?.finals ? 'Final selects' : 'Selects'} · ${d.project.name}`;
-      // First load only: open on the selects the link was made for.
-      if (!viewOpened.current) {
-        viewOpened.current = true;
-        setFilter(d.view?.finals ? { kind: 'all' } : d.view?.person ? { kind: 'reviewer', id: d.view.person } : { kind: 'any' });
-      }
-    }
-    const finals = new Map((d.finals ?? []).map((f) => [f.id, f]));
-    // Something was picked while this was on its way, so it may be from before that:
-    // for photos already here keep what's on screen, and let the next refresh settle it.
-    const stale = changesPending.current > 0 || epoch !== changesEpoch.current;
-    const here = new Map(stale ? imagesRef.current.map((img) => [img.id, img]) : []);
-    const keep = (id: string): Partial<GalleryImg> => {
-      const x = here.get(id);
-      return x ? { selects: x.selects, mine: x.mine, final: x.final, finalBy: x.finalBy, finalMine: x.finalMine } : {};
-    };
-    if (stale) liveStamp.current = '';
-    setImages(
-      d.rows.map((r) => ({
-        id: r[0] as string,
-        filename: r[1] as string,
-        thumb: r[2] as string,
-        preview: r[3] as string,
-        w: r[4] as number,
-        h: r[5] as number,
-        album: r[6] as number,
-        selects: r[7] as number,
-        mine: (r[8] as number) === 1,
-        dup: (r[9] as number) === 1,
-        name: (r[10] as string | null) ?? null,
-        link: (r[11] as string | null) ?? null,
-        info: (r[12] as string | null) ?? null,
-        notes: (r[13] as number) ?? 0,
-        notesOpen: (r[14] as number) ?? 0,
-        group: (r[15] as TalentGroup | null) ?? null,
-        ...finalState(finals.get(r[0] as string)),
-        ...keep(r[0] as string),
-      })),
-    );
-    if (!stale) setSelectedBy(d.selectionsByReviewer ?? {});
-    // An empty project has nothing to browse — go straight to adding photos.
-    // Only the owner is sent to the uploader when there's nothing to show.
-    // After an upload with failures, stay put: leaving would throw away the list of
-    // what failed and the button that retries it.
-    setMode((m) => (d.rows.length === 0 && admin ? 'upload' : m === 'upload' && !holdUpload.current ? 'browse' : m));
-  }, [base, onRemoved, admin, viewOnly]);
-
-  useEffect(() => { void loadGallery(); }, [loadGallery]);
-
-  // Always open the menu at the top, where the filters are. It has to happen once
-  // the menu is displayed: a hidden element ignores scrollTop, and the browser
-  // otherwise brings back wherever it was last scrolled to.
-  useLayoutEffect(() => {
-    if (menuOpen && sideRef.current) sideRef.current.scrollTop = 0;
-  }, [menuOpen]);
-
-  // A layout effect: the lock comes off in the same commit that closes the menu,
-  // before anything tries to scroll the page (a locked page won't scroll on iOS).
-  useLayoutEffect(() => {
-    if (!menuOpen) return;
-    const html = document.documentElement;
-    const prevBody = document.body.style.overflow;
-    const prevHtml = html.style.overflow;
-    document.body.style.overflow = 'hidden';
-    html.style.overflow = 'hidden';
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setMenuOpen(false); };
-    window.addEventListener('keydown', onKey);
-    return () => {
-      document.body.style.overflow = prevBody;
-      html.style.overflow = prevHtml;
-      window.removeEventListener('keydown', onKey);
-    };
-  }, [menuOpen]);
+      // An empty project has nothing to browse — go straight to adding photos.
+      // Only the owner is sent to the uploader when there's nothing to show.
+      // After an upload with failures, stay put: leaving would throw away the list of
+      // what failed and the button that retries it.
+      setMode((m) => (d.rows.length === 0 && admin ? 'upload' : m === 'upload' && !holdUpload.current ? 'browse' : m));
+    },
+  });
 
   // A saved ?person= link for someone since removed or hidden: fall back to everything.
   useEffect(() => {
@@ -458,240 +264,6 @@ export default function Gallery({
     setTimeout(attempt, 0);
   }, [images.length, mode]);
 
-  /**
-   * Optimistic: the heart fills on click and the request settles behind it.
-   * A failure rolls the image back to exactly what it was rather than leaving a
-   * selection that looks saved but isn't.
-   */
-  /**
-   * Heart toggles, per frame, are optimistic and strictly ordered.
-   *
-   * The heart flips on click; the request follows. Requests for the same frame
-   * are chained, so a quick on-off (a double-click, fast taps) reaches the server
-   * in the order it happened, and only the latest request's answer is applied —
-   * an earlier one arriving late can't flip the heart back to a stale state.
-   * State is read from a ref updated in the same tick, never from inside a
-   * setState updater, which runs later and would see yesterday's value.
-   */
-  // ---- guests: anyone with the link can look; a name is asked for on the first
-  // heart, note or download, and whatever they were doing then goes through.
-  const named = admin || !!data?.me.id;
-  const namedRef = useRef(named);
-  namedRef.current = named;
-  const [nameAsk, setNameAsk] = useState<string | null>(null);
-  const afterName = useRef<{ run: () => void; cancel: () => void }[]>([]);
-  const needName = useCallback((why: string, run: () => void, cancel: () => void = () => {}) => {
-    if (namedRef.current) { run(); return; }
-    afterName.current.push({ run, cancel });
-    setNameAsk((w) => w ?? why);
-  }, []);
-  const whenNamed = useCallback((why: string) => new Promise<void>((resolve, reject) =>
-    needName(why, resolve, () => reject(new Error('Add your name to save it')))), [needName]);
-  // Runs once the gallery has reloaded as the named reviewer (their own earlier
-  // picks included), so a queued heart sees the real state.
-  useEffect(() => {
-    if (!named || afterName.current.length === 0) return;
-    const queued = afterName.current;
-    afterName.current = [];
-    queued.forEach((q) => q.run());
-  }, [named]);
-  const cancelName = useCallback(() => {
-    const queued = afterName.current;
-    afterName.current = [];
-    setNameAsk(null);
-    queued.forEach((q) => q.cancel());
-  }, []);
-
-  /** Retouch notes for the viewer; the same paths work for the owner and reviewers. */
-  const notesApi = useMemo<NotesApi>(() => {
-    type R = { notes: Note[] };
-    const ensure = async () => { if (!namedRef.current) await whenNamed('to leave notes'); };
-    return {
-      list: (imageId) => api<R>(`${base}/images/${imageId}/notes`).then((r) => r.notes),
-      add: async (imageId, input, opts) => {
-        await ensure();
-        return api<R>(`${base}/images/${imageId}/notes`, { method: 'POST', body: JSON.stringify(input), keepalive: opts?.keepalive })
-          .then((r) => r.notes);
-      },
-      resolve: async (noteId, resolved) => {
-        await ensure();
-        return api<R>(`${base}/notes/${noteId}/resolve`, { method: 'POST', body: JSON.stringify({ resolved }) }).then((r) => r.notes);
-      },
-      remove: async (noteId) => {
-        await ensure();
-        return api<R>(`${base}/notes/${noteId}`, { method: 'DELETE' }).then((r) => r.notes);
-      },
-    };
-  }, [base, whenNamed]);
-
-  const onNotesChanged = useCallback((imageId: string, all: number, open: number) => {
-    const patch = (img: GalleryImg) => (img.id === imageId ? { ...img, notes: all, notesOpen: open } : img);
-    if (!imagesRef.current.some((img) => img.id === imageId && (img.notes !== all || img.notesOpen !== open))) return;
-    changesEpoch.current++; // an answer already on its way may be from before this
-    imagesRef.current = imagesRef.current.map(patch);
-    setImages((list) => list.map(patch));
-  }, []);
-
-  /**
-   * Hearts on their way, per frame. `saved` is what the server is known to hold,
-   * which is what a failure goes back to: with two quick clicks and no connection,
-   * the state before the second click was never saved either.
-   */
-  const inflight = useRef(new Map<string, { chain: Promise<unknown>; seq: number; pending: number; saved: { mine: boolean; selects: number } }>());
-  /**
-   * Your own changes (hearts and finals) on their way to the server, and a count
-   * that moves with every one: a refresh that overlaps any of them is thrown away.
-   */
-  const changesPending = useRef(0);
-  const changesEpoch = useRef(0);
-  /** Which version of others' changes this page has; '' asks for everything again. */
-  const liveStamp = useRef('');
-  const toastRef = useRef<(text: string) => void>(() => {});
-  const toggleNow = useCallback(
-    (id: string) => {
-      const current = imagesRef.current.find((img) => img.id === id);
-      if (!current || !data) return;
-      const want = !current.mine;
-      const meId = data.me.id;
-
-      const apply = (selected: boolean, count: number) => {
-        imagesRef.current = imagesRef.current.map((img) =>
-          img.id === id ? { ...img, mine: selected, selects: count } : img);
-        setImages((list) => list.map((img) => (img.id === id ? { ...img, mine: selected, selects: count } : img)));
-        setSelectedBy((m) => {
-          const mine = new Set(m[meId] ?? []);
-          if (selected) mine.add(id); else mine.delete(id);
-          return { ...m, [meId]: [...mine] };
-        });
-      };
-
-      const last = inflight.current.get(id);
-      const entry = last?.pending ? last
-        : { chain: last?.chain ?? Promise.resolve(), seq: last?.seq ?? 0, pending: 0, saved: { mine: current.mine, selects: current.selects } };
-      entry.pending++;
-      const seq = ++entry.seq;
-      inflight.current.set(id, entry);
-      changesPending.current++;
-      changesEpoch.current++;
-      apply(want, Math.max(0, current.selects + (want ? 1 : -1)));
-
-      const isLatest = () => entry.seq === seq;
-      entry.chain = entry.chain.then(async () => {
-        try {
-          const res = await api<{ selected: boolean; count: number }>(
-            `${base}/selections/${id}`,
-            { method: want ? 'PUT' : 'DELETE' },
-          );
-          entry.saved = { mine: res.selected, selects: res.count };
-          if (isLatest()) apply(res.selected, res.count);
-        } catch (err) {
-          if (isLatest()) apply(entry.saved.mine, entry.saved.selects);
-          liveStamp.current = ''; // no telling what got through: check with the server next time
-          if (!onRemoved(err)) toastRef.current("Couldn't save your heart. Check your connection and try again.");
-        } finally {
-          entry.pending--;
-          changesPending.current--;
-          changesEpoch.current++;
-        }
-      });
-    },
-    [base, data, onRemoved],
-  );
-  const toggleNowRef = useRef(toggleNow);
-  toggleNowRef.current = toggleNow;
-  /** A guest's first heart asks for their name, then lands (unless they'd already picked it before). */
-  const toggle = useCallback((id: string) => {
-    if (namedRef.current) { toggleNow(id); return; }
-    needName('to heart photos', () => {
-      const img = imagesRef.current.find((x) => x.id === id);
-      if (img && !img.mine) toggleNowRef.current(id);
-    });
-  }, [toggleNow, needName]);
-
-  /**
-   * Final selects: one shared list. Changes show at once and go to the server
-   * one after another, in order, so an add and its Undo can't cross on the way.
-   * Per frame, only the latest change's answer is applied.
-   */
-  const finalQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const finalOp = useRef(0);
-  const finalLatest = useRef(new Map<string, number>());
-  /** Frames with a change on its way: how many, and what the server is known to hold (what a failure goes back to). */
-  const finalSaved = useRef(new Map<string, { pending: number; state: FinalState }>());
-  const [finalToast, setFinalToast] = useState<{ text: string; undo?: () => void; key: number } | null>(null);
-  const toastTimer = useRef(0);
-  const showFinalToast = useCallback((text: string, undo?: () => void) => {
-    clearTimeout(toastTimer.current);
-    setFinalToast({ text, undo, key: Date.now() });
-    toastTimer.current = window.setTimeout(() => setFinalToast(null), undo ? 7000 : 4500);
-  }, []);
-  toastRef.current = showFinalToast;
-  const patchFinals = useCallback((rows: Map<string, FinalState>) => {
-    if (!rows.size) return;
-    const apply = (img: GalleryImg) => { const x = rows.get(img.id); return x ? { ...img, ...x } : img; };
-    imagesRef.current = imagesRef.current.map(apply);
-    setImages((list) => list.map(apply));
-  }, []);
-  /**
-   * taken: filled with what a removal took out. Passing it back with an add is
-   * Undo, which returns each photo under whoever had added it.
-   */
-  const sendFinals = useCallback((ids: string[], want: boolean, taken?: { rows: RemovedFinal[]; was: Map<string, FinalState> }) => {
-    if (!ids.length) return;
-    const op = ++finalOp.current;
-    changesEpoch.current++;
-    const idSet = new Set(ids);
-    const before = new Map<string, FinalState>();
-    for (const img of imagesRef.current) {
-      if (idSet.has(img.id)) before.set(img.id, { final: !!img.final, finalBy: img.finalBy ?? null, finalMine: !!img.finalMine });
-    }
-    for (const id of ids) {
-      finalLatest.current.set(id, op);
-      const s = finalSaved.current.get(id);
-      if (s) s.pending++;
-      else finalSaved.current.set(id, { pending: 1, state: before.get(id) ?? finalState() });
-    }
-    if (taken && !want) taken.was = before;
-    patchFinals(new Map(ids.map((id) => [id, !want ? finalState()
-      : taken?.was.get(id) ?? { final: true, finalBy: 'You', finalMine: true }])));
-    const latest = (m: Map<string, FinalState>) =>
-      new Map([...m].filter(([id]) => finalLatest.current.get(id) === op));
-    changesPending.current++;
-    finalQueue.current = finalQueue.current.then(async () => {
-      try {
-        const settled = new Map<string, FinalState>();
-        for (let i = 0; i < ids.length; i += 2000) {
-          const chunk = ids.slice(i, i + 2000);
-          const inChunk = new Set(chunk);
-          const restore = want && taken ? taken.rows.filter((r) => inChunk.has(r.id)) : [];
-          const res = await api<{ finals: FinalRow[]; removed?: RemovedFinal[] }>(`${base}/finals`, {
-            method: 'POST', body: JSON.stringify(restore.length ? { restore } : { ids: chunk, final: want }),
-          });
-          if (!want && taken) taken.rows.push(...(res.removed ?? []));
-          const got = new Map(res.finals.map((f) => [f.id, f]));
-          for (const id of chunk) {
-            const state = finalState(got.get(id));
-            settled.set(id, state);
-            const s = finalSaved.current.get(id);
-            if (s) s.state = state;
-          }
-        }
-        patchFinals(latest(settled));
-      } catch (err) {
-        patchFinals(latest(new Map(ids.map((id) => [id, finalSaved.current.get(id)?.state ?? finalState()]))));
-        liveStamp.current = '';
-        if (!onRemoved(err)) showFinalToast("Couldn't save Final selects. Check your connection and try again.");
-      } finally {
-        for (const id of ids) {
-          const s = finalSaved.current.get(id);
-          if (s && --s.pending === 0) finalSaved.current.delete(id);
-        }
-        changesPending.current--;
-        changesEpoch.current++;
-      }
-    });
-  }, [base, onRemoved, patchFinals, showFinalToast]);
-
   /** Several tiles picked with ⌘- or shift-click, to drag or act on together. */
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   const pickAnchor = useRef<string | null>(null);
@@ -708,64 +280,7 @@ export default function Gallery({
   const [dropOver, setDropOver] = useState(false);
   const endDrag = useCallback(() => { dragIds.current = null; setDragCount(0); setDropOver(false); }, []);
 
-  // What others change (Final selects, their hearts and notes, who's here) shows up without a
-  // reload: every 30 s, and on coming back to the tab.
-  const hasData = !!data;
-  useEffect(() => {
-    if (!hasData || !finalsOn) return;
-    let stopped = false;
-    type Live = { stamp: string; same?: true; finals: FinalRow[]; selectionsByReviewer: Record<string, string[]>; reviewers: Reviewer[]; notes: Array<[string, number, number]> };
-    const poll = async () => {
-      if (document.visibilityState !== 'visible' || changesPending.current > 0) return;
-      const epoch = changesEpoch.current;
-      const since = liveStamp.current;
-      try {
-        const res = await api<Live>(`${base}/finals${since ? `?since=${since}` : ''}`);
-        if (stopped || res.same || changesPending.current > 0 || epoch !== changesEpoch.current) return;
-        const finals = new Map(res.finals.map((f) => [f.id, f]));
-        const noted = new Map(res.notes.map(([id, all, open]) => [id, { all, open }]));
-        const count = new Map<string, number>();
-        for (const ids of Object.values(res.selectionsByReviewer)) for (const id of ids) count.set(id, (count.get(id) ?? 0) + 1);
-        const me = res.reviewers.find((r) => r.isMe)?.id;
-        const mine = new Set(me ? res.selectionsByReviewer[me] ?? [] : []);
-        const apply = (img: GalleryImg): GalleryImg => {
-          const n = noted.get(img.id);
-          const x = { ...finalState(finals.get(img.id)), selects: count.get(img.id) ?? 0, mine: mine.has(img.id), notes: n?.all ?? 0, notesOpen: n?.open ?? 0 };
-          return x.final === !!img.final && x.finalBy === (img.finalBy ?? null) && x.finalMine === !!img.finalMine
-            && x.selects === img.selects && x.mine === img.mine
-            && x.notes === (img.notes ?? 0) && x.notesOpen === (img.notesOpen ?? 0) ? img : { ...img, ...x };
-        };
-        const next = imagesRef.current.map(apply);
-        if (next.some((img, i) => img !== imagesRef.current[i])) { imagesRef.current = next; setImages(next); }
-        setSelectedBy(res.selectionsByReviewer);
-        setData((d) => d && { ...d, reviewers: res.reviewers });
-        liveStamp.current = res.stamp;
-      } catch (err) {
-        // Access was cut off, or the link replaced: reloading shows what to do now. Anything else: next time.
-        if (!stopped && err instanceof ApiError && (err.status === 401 || err.status === 404)) location.reload();
-      }
-    };
-    const t = window.setInterval(() => void poll(), 30_000);
-    const onVis = () => void poll();
-    document.addEventListener('visibilitychange', onVis);
-    window.addEventListener('online', onVis);
-    return () => {
-      stopped = true;
-      clearInterval(t);
-      document.removeEventListener('visibilitychange', onVis);
-      window.removeEventListener('online', onVis);
-    };
-  }, [hasData, finalsOn, base]);
   const startZipRef = useRef<() => Promise<void>>(async () => {});
-
-  const deleteImage = useCallback(async (id: string) => {
-    await api(`/api/admin/images/${id}`, { method: 'DELETE' });
-    setImages((list) => list.filter((img) => img.id !== id));
-    setSelectedBy((m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.filter((x) => x !== id)])));
-    // Duplicate flags are computed across the project on the server; deleting one
-    // of a pair un-flags the survivor, so refresh rather than guess.
-    void loadGallery();
-  }, [loadGallery]);
 
   const casting = data?.project.kind === 'casting';
 
@@ -787,7 +302,7 @@ export default function Gallery({
       (m.get(k) ?? m.set(k, []).get(k)!).push(img);
     }
     return m;
-  }, [casting, images]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [casting, images]);
 
   /** Each person's group: one set on them, else what their board's name says. */
   const groupByPerson = useMemo(() => {
@@ -798,7 +313,7 @@ export default function Gallery({
         ?? members.map((x) => groupFromBoard(data.albums[x.album]?.name)).find(Boolean) ?? null);
     }
     return m;
-  }, [peopleByKey, data]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [peopleByKey, data]);
   const groupOf = (img: GalleryImg) => groupByPerson.get(personKey(img)) ?? null;
   const inWho = (img: GalleryImg) => who === 'all' || !casting || groupOf(img) === who;
 
@@ -822,7 +337,7 @@ export default function Gallery({
       for (const u of units) (pickers.get(u) ?? pickers.set(u, new Set()).get(u)!).add(rid);
     }
     return { perReviewer, pickers };
-  }, [images, selectedBy, casting]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [images, selectedBy, casting]);
   const unitCount = peopleByKey ? peopleByKey.size : images.length;
   const pickerCount = (img: GalleryImg) => (casting ? unitPicks.pickers.get(unitOf(img))?.size ?? 0 : img.selects);
   /** How many tiles a set of photos makes: models in a casting, photos in a shoot. */
@@ -841,7 +356,7 @@ export default function Gallery({
       }
       default: return images;
     }
-  }, [images, filter, selectedBy, unitPicks]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [images, filter, selectedBy, unitPicks]);
 
   /** Casting: the agencies, in board order, each with the boards it covers. */
   const agencies = useMemo(() => {
@@ -879,7 +394,7 @@ export default function Gallery({
     if (q) list = list.filter((i) => talentName(i).toLowerCase().includes(q));
     const name = (i: GalleryImg) => talentGroupName(i.name, i.filename) ?? talentName(i);
     return [...list].sort((a, b) => name(a).localeCompare(name(b), undefined, { sensitivity: 'base' }) || a.album - b.album);
-  }, [byFilter, casting, query, agencyAlbums, who, groupByPerson, curatedRank]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [byFilter, casting, query, agencyAlbums, who, groupByPerson, curatedRank]);
 
   /**
    * What full screen steps through. A shoot: the photos on screen. A casting:
@@ -897,7 +412,7 @@ export default function Gallery({
       out.push(...peopleByKey.get(k)!);
     }
     return out;
-  }, [visible, peopleByKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [visible, peopleByKey]);
   liveListRef.current = liveList;
   // While full screen is open its set stays put: unselecting under "My selects"
   // (or Final selects…) keeps the photo on screen instead of skipping it, or
@@ -947,7 +462,7 @@ export default function Gallery({
       m.set(img.album, t);
     }
     return m;
-  }, [images, casting]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [images, casting]);
 
   const indexOf = useMemo(() => {
     const m = new Map<string, number>();
@@ -1020,14 +535,14 @@ export default function Gallery({
     const fresh = units.filter((u) => !u.some((m) => m.final));
     const already = units.length - fresh.length;
     if (!fresh.length) {
-      showFinalToast(already === 1 ? 'Already in Final selects' : `All ${already} are already in Final selects`);
+      showToast(already === 1 ? 'Already in Final selects' : `All ${already} are already in Final selects`);
       return;
     }
     const add = fresh.map((u) => u[0]!.id);
     sendFinals(add, true);
-    showFinalToast(
+    showToast(
       `Added ${unitWord(add.length, perPhoto)} to Final selects${already ? ` · ${already} already in` : ''}`,
-      () => { sendFinals(add, false); showFinalToast('Undone'); },
+      () => { sendFinals(add, false); showToast('Undone'); },
     );
   });
   const removeFinals = (ids: string[], perPhoto = false) => needName('to build Final selects', () => {
@@ -1043,15 +558,15 @@ export default function Gallery({
       if (ok.length) { out.push(...ok.map((m) => m.id)); units++; }
     }
     if (!out.length) {
-      if (lockedBy.length === 1) showFinalToast(`Added by ${lockedBy[0] ?? 'someone else'} — only they or the project owner can take it out`);
-      else if (lockedBy.length > 1) showFinalToast('Added by others — only they or the project owner can take those out');
+      if (lockedBy.length === 1) showToast(`Added by ${lockedBy[0] ?? 'someone else'} — only they or the project owner can take it out`);
+      else if (lockedBy.length > 1) showToast('Added by others — only they or the project owner can take those out');
       return;
     }
     const taken = { rows: [] as RemovedFinal[], was: new Map<string, FinalState>() };
     sendFinals(out, false, taken);
-    showFinalToast(
+    showToast(
       `Took ${unitWord(units, perPhoto)} out of Final selects${lockedBy.length ? ` · ${lockedBy.length} added by others stay` : ''}`,
-      () => { sendFinals(out, true, taken); showFinalToast('Undone'); },
+      () => { sendFinals(out, true, taken); showToast('Undone'); },
     );
   });
   /** The ✓ Final on a tile: in or out. */
@@ -1116,7 +631,7 @@ export default function Gallery({
     const ids = [img.id, ...(peopleByKey?.get(personKey(img)) ?? []).map((x) => x.id)];
     const tile = ids.map((id) => document.querySelector<HTMLElement>(`[data-tile="${id}"]`)).find(Boolean);
     tile?.focus({ preventScroll: true });
-  }, [openIndex, viewerList]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [openIndex, viewerList]);
 
   // Highlight whichever album heading is nearest the top of the viewport.
   useEffect(() => {
@@ -1166,7 +681,7 @@ export default function Gallery({
     return (
       <div className="wrap">
         <p className="sub">{loadError || 'Loading…'}</p>
-        {loadError.startsWith('Could not') && <p><button onClick={() => { setLoadError(''); void loadGallery(); }}>Try again</button></p>}
+        {loadError.startsWith('Could not') && <p><button onClick={retry}>Try again</button></p>}
         {loadError && onBack && <button className="ghost" onClick={onBack}>← Projects</button>}
       </div>
     );
@@ -1175,6 +690,7 @@ export default function Gallery({
   // In a casting a person's count is models picked, not photos.
   const picksOf = (rid: string) => (casting ? unitPicks.perReviewer[rid]?.length : selectedBy[rid]?.length) ?? 0;
   const reviewers = data.reviewers.map((r) => ({ ...r, count: picksOf(r.id) }));
+  const nameOf = (id: string) => reviewers.find((r) => r.id === id)?.name;
   /** Who picked a tile (in a casting, any photo of the person): you first, then in the order they joined. */
   const pickerInfo = new Map(data.reviewers.map((r, i) => [r.id, { name: r.name, initials: initialsOf(r.name), me: r.isMe, order: r.isMe ? -1 : i }]));
   const pickersOf = (img: Img): Picker[] => {
@@ -1196,54 +712,20 @@ export default function Gallery({
   const allTalentCount = who === 'all' || !casting ? unitCount : whoCount(who);
   const dupCount = images.filter((i) => i.dup).length;
 
-  // Export follows the current filter: filtered to Alice, you export Alice's.
-  const exportWho = filter.kind === 'mine' ? data.me.id : filter.kind === 'reviewer' ? filter.id : 'all';
-  const exportFinal = filter.kind === 'final';
-  const exportLabel =
-    exportFinal ? 'Final selects'
-      : exportWho === 'all' ? 'All selects'
-      : exportWho === data.me.id ? 'My selects'
-        : `${reviewers.find((r) => r.id === exportWho)?.name ?? 'Their'}'s selects`;
   /** A casting narrowed to an agency, a group or a name: the shortlist holds just those people. */
   const narrowed = casting && (agency !== null || who !== 'all' || !!query.trim());
   const inExport = (i: GalleryImg) => inWho(i) && (agencyAlbums === null || agencyAlbums.has(i.album))
     && (!query.trim() || talentName(i).toLowerCase().includes(query.trim().toLowerCase()));
   const exportPool = narrowed ? images.filter(inExport) : images;
-  const exportCount = countUnits(exportPool.filter((i) => (exportFinal ? unitFinals.has(unitOf(i))
-    : exportWho === 'all' ? pickerCount(i) > 0 : unitPicks.pickers.get(unitOf(i))?.has(exportWho))));
-  const exportHref = (format: 'csv' | 'txt') =>
-    `/api/admin/projects/${data.project.id}/export?format=${format}&reviewer=${exportWho}${exportFinal ? '&finals=1' : ''}`;
-  /** Narrowed, the list of people is too long for a link: ask for the file, then save it. */
-  const exportNarrowed = (format: 'csv' | 'txt') => attempt('download the shortlist', async () => {
-    const res = await fetch(exportHref(format), {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ids: exportPool.map((i) => i.id) }),
-    });
-    if (!res.ok) throw new Error(`the server answered ${res.status}`);
-    const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `shortlist.${format}`;
-    save(await res.blob(), name);
-  });
-  const exportClick = (format: 'csv' | 'txt') => (e: React.MouseEvent) => {
-    if (!narrowed) return; // a plain link does it
-    e.preventDefault();
-    void exportNarrowed(format);
-  };
-
   /** What the download control acts on, as a phrase: "all photos", "Alice's selects". */
-  const downloadPhrase =
-    filter.kind === 'mine' ? 'my selects'
-      : filter.kind === 'any' ? 'all selects'
-        : filter.kind === 'final' ? 'Final selects'
-        : filter.kind === 'notes' ? 'photos with notes'
-        : filter.kind === 'dup' ? 'possible duplicates'
-          : filter.kind === 'reviewer' ? `${reviewers.find((r) => r.id === filter.id)?.name ?? 'their'}'s selects`
-            : 'all photos';
+  const downloadPhrase = filterName(filter, nameOf);
   /** A client's view-only link to Final selects: nothing but those photos. */
   const finalsLink = !!data.view?.finals;
-  const capitalised = downloadPhrase.charAt(0).toUpperCase() + downloadPhrase.slice(1);
   const canDownload = !viewOnly && (admin || data.project.allowDownloads);
 
+  const busy = !!dl && !dl.error && dl.done < dl.total;
   const startZip = async () => {
-    if (dl && !dl.error && dl.done < dl.total) return;
+    if (busy) return;
     const items = visible.map((img) => ({
       filename: img.filename, preview: img.preview, album: data.albums[img.album]?.name ?? 'Photos',
     }));
@@ -1256,7 +738,7 @@ export default function Gallery({
     dlAbort.current = controller;
     setDl({ done: 0, total: items.length, label: downloadPhrase });
     try {
-      const parts = await downloadZip(items, `${data.project.name} - ${capitalised}`,
+      const parts = await downloadZip(items, `${data.project.name} - ${filterName(filter, nameOf, true)}`,
         (done, total) => setDl((d) => d && { ...d, done, total }), controller.signal);
       setDl((d) => d && { ...d, done: d.total, ...(parts > 1 ? { doneText: `Downloaded ${num(items.length)} photos in ${parts} ZIP files` } : {}) });
       setTimeout(() => setDl((d) => (d && d.done >= d.total && !d.error ? null : d)), 2500);
@@ -1282,7 +764,7 @@ export default function Gallery({
   /** Owner: the retouch sheet for the photos with notes in the current view. */
   const sheetFrames = visible.filter((i) => (i.notes ?? 0) > 0 && (sheetResolved || (i.notesOpen ?? 0) > 0));
   const startSheet = async (format: 'pdf' | 'zip') => {
-    if (dl && !dl.error && dl.done < dl.total) return;
+    if (busy) return;
     const controller = new AbortController();
     dlAbort.current = controller;
     setDl({ done: 0, total: sheetFrames.length, label: 'retouch sheet' });
@@ -1318,65 +800,29 @@ export default function Gallery({
   });
 
   const downloadButton = canDownload && mode === 'browse' && visible.length > 0 ? (
-          <button className="ghost download-btn closes-menu" onClick={() => { setShareOpen(false); startZipNamed(); }}
-            disabled={!!dl && !dl.error && dl.done < dl.total}>
-            <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
-              <path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M3 13.5h10" fill="none" stroke="currentColor"
-                strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            <span className="side-name">Download {downloadPhrase}</span>
-            <span className="meta">{num(visible.length)}</span>
-          </button>
+    <button className="ghost download-btn closes-menu" onClick={() => { setShareOpen(false); startZipNamed(); }} disabled={busy}>
+      <DownloadIcon />
+      <span className="side-name">Download {downloadPhrase}</span>
+      <span className="meta">{num(visible.length)}</span>
+    </button>
   ) : null;
-
-  const shareBase = data.project.slug ? `${location.origin}/p/${data.project.slug}` : null;
-  /** The reviewer link for the current view: where a client lands when they open it. */
-  const shareTarget: { url: string; label: string; hiddenPerson?: boolean } | null = (() => {
-    if (!shareBase) return null;
-    const personLink = (id: string) => {
-      const r = reviewers.find((x) => x.id === id);
-      return { url: `${shareBase}?person=${id}&shared=1`, label: `${r?.name ?? 'their'}'s selects`, hiddenPerson: !!r?.hidden };
-    };
-    if (mode !== 'browse') return { url: shareBase, label: 'all photos' };
-    switch (filter.kind) {
-      case 'mine': return personLink(data.me.id);
-      case 'reviewer': return personLink(filter.id);
-      case 'any': return { url: `${shareBase}?show=all&shared=1`, label: 'all selects' };
-      case 'final': return { url: `${shareBase}?show=final&shared=1`, label: 'Final selects' };
-      default: return { url: shareBase, label: 'all photos' };
-    }
-  })();
-
-  /** Owner: whose selects a view-only link would show for the current view, if any ('final' = Final selects). */
-  const viewKey: string | null = !admin || mode !== 'browse' ? null
-    : filter.kind === 'mine' ? data.me.id
-      : filter.kind === 'reviewer' ? filter.id
-        : filter.kind === 'any' ? 'all' : filter.kind === 'final' ? 'final' : null;
 
   /** For the person who opened a shared link: what they were sent. */
   const sharedLabel = (() => {
     if (!shareNote) return null;
     if (arrival.album) return data.albums.find((a) => a.slug === arrival.album)?.name ?? null;
     const f = initialView.filter;
-    if (f.kind === 'reviewer') {
-      const r = reviewers.find((x) => x.id === f.id);
-      return r ? `${r.name}'s selects` : null;
-    }
-    if (f.kind === 'any') return 'All selects';
-    if (f.kind === 'final') return 'Final selects';
+    if (f.kind === 'reviewer' && !nameOf(f.id)) return null;
+    if (f.kind === 'reviewer' || f.kind === 'any' || f.kind === 'final') return filterName(f, nameOf, true);
     return null;
   })();
 
   const viewLabel =
     mode === 'stats' ? 'People & stats'
       : mode === 'upload' ? 'Add photos'
-        : filter.kind === 'mine' ? 'My selects'
-          : filter.kind === 'any' ? 'All selects'
-            : filter.kind === 'final' ? 'Final selects'
-            : filter.kind === 'notes' ? 'Notes'
-            : filter.kind === 'dup' ? 'Possible duplicates'
-              : filter.kind === 'reviewer' ? (reviewers.find((r) => r.id === filter.id)?.name ?? 'Selects')
-                : casting ? 'All talent' : 'All photos';
+        : filter.kind === 'notes' ? 'Notes'
+          : filter.kind === 'reviewer' ? nameOf(filter.id) ?? 'Selects'
+            : filter.kind === 'all' && casting ? 'All talent' : filterName(filter, nameOf, true);
   const viewCount = mode === 'browse' ? countUnits(visible) : null;
 
   /** Copy link, private link and delete for one album, behind a ⋯ (an album's header, or the agency picked in a casting). */
@@ -1384,8 +830,8 @@ export default function Gallery({
     <Menu label={`${album.name}: links and delete`}>
       {(close) => (
         <>
-          {shareBase && (
-            <CopyItem url={`${shareBase}?album=${album.slug}&shared=1`} hint="The whole project, opened at this album" close={close} />
+          {data.project.slug && (
+            <CopyItem url={`${location.origin}/p/${data.project.slug}?album=${album.slug}&shared=1`} hint="The whole project, opened at this album" close={close} />
           )}
           <button role="menuitem" onClick={() => { close(); setSharing(sharing === album.id ? null : album.id); }}>
             {sharing === album.id ? 'Hide private link' : 'Private link'}
@@ -1403,59 +849,6 @@ export default function Gallery({
       )}
     </Menu>
   );
-
-  /**
-   * Albums named "Group · Name" (e.g. "Day 1 · Look 01"), in two or more groups,
-   * are listed under a folding heading per group, each by its short name.
-   */
-  const albumGroups = (() => {
-    if (casting) return null;
-    const split = data.albums.map((a) => {
-      const at = a.name.indexOf(' · ');
-      return at > 0 ? { group: a.name.slice(0, at).trim(), short: a.name.slice(at + 3).trim() } : null;
-    });
-    if (split.length === 0 || split.some((x) => !x || !x.short)) return null;
-    const groups = new Map<string, number[]>();
-    split.forEach((x, i) => (groups.get(x!.group) ?? groups.set(x!.group, []).get(x!.group)!).push(i));
-    if (groups.size < 2 || groups.size === split.length) return null;
-    return { groups: [...groups].map(([label, albums]) => ({ label, albums })), short: split.map((x) => x!.short) };
-  })();
-  /** An album's count, with your own picks marked as such: "♥ 2 · 228". */
-  const totalLabel = (t: { n: number; mine: number }) => (t.mine > 0
-    ? <span title={`${num(t.mine)} selected by you, of ${num(t.n)}`}><span className="mine-n">♥ {num(t.mine)}</span> · {num(t.n)}</span>
-    : num(t.n));
-  const albumLink = (i: number, label: string) => {
-    const a = data.albums[i]!;
-    // Totals, not the filtered view: the sidebar is a map of the whole
-    // shoot and shouldn't read "0" everywhere because a filter is active.
-    const total = albumTotals.get(i) ?? { n: 0, mine: 0 };
-    return (
-      <button
-        key={a.id}
-        className={`side-link${activeAlbum === i && mode === 'browse' ? ' active' : ''}`} aria-current={(activeAlbum === i && mode === 'browse') || undefined}
-        title={label !== a.name ? a.name : undefined}
-        onClick={() => {
-          setMode('browse');
-          // Two frames on: the section exists again, and on a phone the menu has
-          // closed and the page can scroll. A long way is a jump, not an animation:
-          // a big shoot is hundreds of thousands of pixels tall on a phone, and iOS
-          // Safari drops a smooth scroll that long (you stay where you were).
-          requestAnimationFrame(() => requestAnimationFrame(() => {
-            const el = sectionRefs.current[i];
-            if (!el) return;
-            const far = Math.abs(el.getBoundingClientRect().top) > window.innerHeight * 2;
-            el.scrollIntoView({ behavior: far ? 'auto' : smooth(), block: 'start' });
-          }));
-        }}
-      >
-        <span className="side-name">
-          {label}
-          {admin && a.shareToken && <span className="lock" title={a.hasPassword ? 'Client link, password protected' : 'Client link'}>{a.hasPassword ? '🔒' : '↗'}</span>}
-        </span>
-        <span className="meta">{totalLabel(total)}</span>
-      </button>
-    );
-  };
 
   /** Who's reviewing (or "a guest"), with the way to change it. */
   const whoLine = data.me.id ? (
@@ -1479,30 +872,6 @@ export default function Gallery({
     </p>
   );
   const curated = data.curated ?? null;
-
-  // A reviewer's own picks are "My selects": the list is everyone else, folded unless you're looking at one of them.
-  const listedPeople = admin ? people : people.filter((r) => !r.isMe);
-  const peopleShown = (peopleOpen ?? ((admin && listedPeople.length <= 6)
-    || (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id))));
-
-  /** Shows a project setting at once and saves it; if that fails, says so and puts it back. */
-  const saveSetting = async (to: Partial<GalleryData['project']>, before: Partial<GalleryData['project']>) => {
-    const show = (x: Partial<GalleryData['project']>) => setData((d) => d && { ...d, project: { ...d.project, ...x } });
-    show(to);
-    const ok = await attempt('save that setting', () => api(`/api/admin/projects/${data.project.id}/settings`, {
-      method: 'POST', body: JSON.stringify(to),
-    }));
-    if (!ok) show(before);
-    return ok;
-  };
-  /** The view-only link for these selects: the one there is, or a new one in its place. */
-  const getViewLink = (key: string, rotate = false) => attempt('make the link', async () => {
-    const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
-      method: 'POST', body: JSON.stringify({ reviewerId: key === 'all' ? null : key, rotate }),
-    });
-    setViewTokens((t) => ({ ...t, [key]: r.token }));
-  });
-  const albumTitle = data.albums.length === 1 && !admin && !data.project.slug ? data.albums[0]!.name : null;
 
   return (
     <div
@@ -1529,221 +898,20 @@ export default function Gallery({
           onClick={() => setMenuOpen(true)}>
           <span className="mobile-menu-label">{viewLabel}</span>
           {viewCount !== null && <span className="meta">{num(viewCount)}</span>}
-          <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <rect x="2" y="3" width="12" height="2" rx="1" />
-            <rect x="2" y="7" width="12" height="2" rx="1" />
-            <rect x="2" y="11" width="12" height="2" rx="1" />
-          </svg>
+          <ListIcon />
         </button>
       </div>
 
-      <aside
-        ref={sideRef}
-        className={`side${menuOpen ? ' open' : ''}`}
-        // On a phone, choosing where to go closes the menu; utility buttons
-        // (rename, copy link, delete) leave it open.
-        onClick={(e) => {
-          if ((e.target as HTMLElement).closest('.side-link:not(.side-toggle), .closes-menu')) setMenuOpen(false);
+      <Sidebar
+        {...{
+          data, images, admin, viewOnly, casting, finalsOn, finalsLink, whoLine,
+          menuOpen, setMenuOpen, mode, setMode, filter, setFilter, agency, setAgency, query, setQuery,
+          people, agencies, personKey, albumTotals, activeAlbum, sectionRefs,
+          upload, uploading, uploadFailed, downloadButton, onBack, loadGallery,
         }}
-      >
-        <button className="side-close" aria-label="Close menu" onClick={() => setMenuOpen(false)}>×</button>
-        <Logo width={116} style={{ margin: '4px 0 22px' }} />
-        {onBack && (
-          <button className="text-btn side-back" onClick={() => {
-            if (uploading && !window.confirm(
-              "Photos are still uploading.\n\nThey'll keep going while this tab stays open, but you won't see how it's going. Leave this project?",
-            )) return;
-            onBack();
-          }}>← Projects</button>
-        )}
-        <h2 className="side-title">{data.project.name}</h2>
-        {albumTitle && <p className="meta" style={{ margin: '0 0 4px' }}>{albumTitle}</p>}
-        {viewOnly && !finalsLink && <p className="meta" style={{ margin: '0 0 4px' }}>Selects</p>}
-        {admin && data.project.archived && <p className="meta" style={{ margin: '0 0 4px' }}>Archived</p>}
-        {!admin && (viewOnly ? <div style={{ height: 16 }} /> : <div className="side-who">{whoLine}</div>)}
-        {admin ? (
-          <p className="meta" style={{ marginBottom: 20 }}>
-            Reviewing as {data.me.name} ·{' '}
-            <button className="text-btn" onClick={async () => {
-              const name = window.prompt('Your name, as reviewers and exports will show it:', data.me.name);
-              if (!name?.trim()) return;
-              if (await attempt('change your name', () =>
-                api(`/api/admin/projects/${data.project.id}/me`, { method: 'POST', body: JSON.stringify({ name }) }))) void loadGallery();
-            }}>rename</button>
-          </p>
-        ) : null}
-
-        {admin && (
-          <div className="side-actions">
-            <button className="side-share closes-menu" aria-haspopup="dialog" onClick={() => setShareOpen(true)}>Share &amp; export</button>
-            {(images.length > 0 || mode !== 'upload') && (
-              <button className="ghost closes-menu" onClick={() => setMode(mode === 'upload' ? 'browse' : 'upload')}
-                title={mode !== 'upload' && uploading ? 'See the upload' : undefined}>
-                {mode === 'upload' ? 'Back to photos'
-                  : uploading ? `Uploading ${num(upload!.done)} of ${num(upload!.total - upload!.skipped)}…`
-                    : uploadFailed > 0 ? `${num(uploadFailed)} didn't upload` : '+ Add photos'}
-              </button>
-            )}
-          </div>
-        )}
-        {casting && images.length > 0 && (
-          <input
-            className="find"
-            type="search"
-            placeholder="Find a name"
-            aria-label="Find a name"
-            value={query}
-            onChange={(e) => { setQuery(e.target.value); setMode('browse'); }}
-          />
-        )}
-        {finalsOn && (
-          <div className="final-wrap">
-            {/* The shared bucket. While a tile is dragged, the whole sidebar becomes its drop area. */}
-            <button
-              className={`side-link final-bucket${filter.kind === 'final' && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'final' && mode !== 'stats') || undefined}
-              aria-label={`Final selects, ${finalCount}`}
-              onClick={() => { setFilter({ kind: 'final' }); setAgency(null); setMode('browse'); }}
-            >
-              <span className="final-dot" aria-hidden="true" />
-              <span className="side-name">Final selects</span>
-              <span className="meta">{num(finalCount)}</span>
-            </button>
-            {finalCount === 0 && (
-              <>
-                <p className="meta final-hint">Hearts are your own selects. This is the list everyone agrees on.</p>
-                <p className="meta final-hint hint-keys">Drag photos here. ⌘- or shift-click highlights several.</p>
-              </>
-            )}
-          </div>
-        )}
-        <h3 className="side-head">Show</h3>
-        {/* Picking what to show starts from everyone again: an agency picked below is cleared. */}
-        <nav style={{ marginBottom: 20 }}>
-          {([
-            { key: 'all', label: finalsLink ? 'Final selects' : casting ? 'All talent' : 'All photos', n: allTalentCount },
-            { key: 'mine', label: 'My selects', n: mineCount },
-            { key: 'any', label: 'All selects', n: anyCount },
-            { key: 'notes', label: 'Notes', n: notesCount, title: 'Photos with retouch notes' },
-          ] as const)
-            .filter((f) => viewOnly ? f.key === 'all' || f.key === 'any'
-              : admin || f.key === 'all' || f.key === 'mine' || f.key === 'any' || f.key === 'notes')
-            // Empty filters say nothing; the one you're on stays, so it can't vanish under you.
-            .filter((f) => f.key === 'all' || f.n > 0 || (filter.kind === f.key && mode !== 'stats'))
-            .map((f) => (
-            <button
-              key={f.key}
-              title={'title' in f ? f.title : undefined}
-              aria-label={'title' in f ? `${f.title}, ${f.n}` : undefined}
-              className={`side-link${filter.kind === f.key && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === f.key && mode !== 'stats') || undefined}
-              onClick={() => { setFilter({ kind: f.key }); setAgency(null); setMode('browse'); }}
-            >
-              <span className="side-name">{f.label}</span>
-              <span className="meta">{num(f.n)}</span>
-            </button>
-          ))}
-          {listedPeople.length > 0 && (
-            <button className="side-sub side-toggle" aria-expanded={peopleShown}
-              onClick={() => setPeopleOpen(!peopleShown)}>
-              <span>People · {listedPeople.length}</span>
-              <span className={`chev${peopleShown ? ' open' : ''}`} aria-hidden="true" />
-            </button>
-          )}
-          {peopleShown && listedPeople.map((r) => (
-            <button
-              key={r.id}
-              className={`side-link${filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'reviewer' && filter.id === r.id && mode !== 'stats') || undefined}
-              onClick={() => { setFilter({ kind: 'reviewer', id: r.id }); setAgency(null); setMode('browse'); }}
-            >
-              <span className="side-name">
-                {r.name}{r.isMe && <span className="you"> · you</span>}
-                {admin && r.hidden && <span className="you" title="Hidden from other reviewers"> · hidden</span>}
-              </span>
-              <span className="meta">{num(r.count)}</span>
-            </button>
-          ))}
-        </nav>
-
-        <h3 className="side-head">{casting ? 'Agencies' : 'Albums'}</h3>
-        <nav>
-          {casting && agencies.map((ag) => {
-            // People across the agency's boards (someone on two of them counts once).
-            const keys = new Set<string>();
-            const mine = new Set<string>();
-            for (const img of images) {
-              if (!ag.albums.includes(img.album)) continue;
-              const k = personKey(img);
-              keys.add(k);
-              if (img.mine) mine.add(k);
-            }
-            const shared = admin ? ag.albums.map((i) => data.albums[i]!).filter((a) => a.shareToken) : [];
-            return (
-              <button
-                key={ag.label}
-                className={`side-link${agency === ag.label && mode === 'browse' ? ' active' : ''}`} aria-current={(agency === ag.label && mode === 'browse') || undefined}
-                aria-pressed={agency === ag.label}
-                title={ag.albums.length > 1 ? ag.albums.map((i) => data.albums[i]!.name).join(', ') : undefined}
-                onClick={() => {
-                  setMode('browse');
-                  setAgency((cur) => (cur === ag.label ? null : ag.label));
-                  window.scrollTo({ top: 0 });
-                }}
-              >
-                <span className="side-name">
-                  {ag.label}
-                  {shared.length > 0 && <span className="lock" title="Has a client link">{shared.some((a) => a.hasPassword) ? '🔒' : '↗'}</span>}
-                </span>
-                <span className="meta">{totalLabel({ n: keys.size, mine: mine.size })}</span>
-              </button>
-            );
-          })}
-          {!casting && (albumGroups ? albumGroups.groups.map((g) => {
-            const open = groupOpen[g.label] ?? g.albums.includes(activeAlbum);
-            const total = g.albums.reduce((t, i) => {
-              const x = albumTotals.get(i);
-              return { n: t.n + (x?.n ?? 0), mine: t.mine + (x?.mine ?? 0) };
-            }, { n: 0, mine: 0 });
-            return (
-              <div key={g.label} className="album-group">
-                <button className="side-link side-toggle album-group-head" aria-expanded={open}
-                  onClick={() => setGroupOpen((o) => ({ ...o, [g.label]: !open }))}>
-                  <span className="side-name"><span className={`chev${open ? ' open' : ''}`} aria-hidden="true" />{g.label}</span>
-                  <span className="meta">{totalLabel(total)}</span>
-                </button>
-                {open && g.albums.map((i) => albumLink(i, albumGroups.short[i]!))}
-              </div>
-            );
-          }) : data.albums.map((a, i) => albumLink(i, a.name)))}
-        </nav>
-
-        {admin ? (
-          images.length > 0 && <div className="side-foot">
-            {(
-              <nav className="side-tools">
-                <button
-                  className={`side-link${mode === 'stats' ? ' active' : ''}`} aria-current={(mode === 'stats') || undefined}
-                  onClick={() => setMode(mode === 'stats' ? 'browse' : 'stats')}
-                >
-                  <span className="side-name">People &amp; stats</span>
-                </button>
-                {!casting && dupCount > 0 && (
-                  <button
-                    className={`side-link${filter.kind === 'dup' && mode !== 'stats' ? ' active' : ''}`} aria-current={(filter.kind === 'dup' && mode !== 'stats') || undefined}
-                    onClick={() => { setFilter({ kind: 'dup' }); setMode('browse'); }}
-                    title="Different files that point at the same RAW, or the same file uploaded twice"
-                  >
-                    <span className="side-name">Possible duplicates</span>
-                    <span className="meta">{num(dupCount)}</span>
-                  </button>
-                )}
-              </nav>
-            )}
-          </div>
-        ) : viewOnly ? null : (
-          <div className="side-foot">
-            {downloadButton}
-          </div>
-        )}
-      </aside>
+        counts={{ all: allTalentCount, mine: mineCount, any: anyCount, final: finalCount, notes: notesCount, dup: dupCount }}
+        onShare={() => setShareOpen(true)}
+      />
       </>}
 
       <main className="main">
@@ -1759,7 +927,7 @@ export default function Gallery({
               onDone={(missing, stopped) => {
                 holdUpload.current = missing > 0;
                 if (modeRef.current !== 'upload') {
-                  showFinalToast(missing === 0 ? 'Upload finished'
+                  showToast(missing === 0 ? 'Upload finished'
                     : stopped ? `Upload stopped · ${num(missing)} not uploaded` : `Upload finished · ${num(missing)} didn't make it`);
                 }
                 void loadGallery();
@@ -1842,7 +1010,7 @@ export default function Gallery({
           </div>
         )}
         {mode === 'browse' && images.length === 0 && !admin && (
-          <p className="sub" style={{ padding: '24px 0' }}>No photos here yet. Check back soon.</p>
+          <p className="sub empty">No photos here yet. Check back soon.</p>
         )}
         {mode === 'browse' && filter.kind === 'dup' && visible.length > 0 && (
           <p className="meta" style={{ margin: '4px 0 16px', maxWidth: 640 }}>
@@ -1851,13 +1019,13 @@ export default function Gallery({
           </p>
         )}
         {mode === 'browse' && visible.length === 0 && images.length > 0 && casting && query.trim() !== '' && (
-          <p className="sub" style={{ padding: '24px 0' }}>
+          <p className="sub empty">
             No one named “{query.trim()}”{filter.kind === 'all' && agency === null && who === 'all' ? '' : ' in this view'}.{' '}
             <button className="text-btn" onClick={() => setQuery('')}>Clear search</button>
           </p>
         )}
         {mode === 'browse' && filter.kind !== 'all' && visible.length === 0 && !(casting && query.trim()) && (
-          <p className="sub" style={{ padding: '24px 0' }}>
+          <p className="sub empty">
             {filter.kind === 'dup' ? 'No duplicates.'
               : filter.kind === 'final' ? (
                 <>
@@ -1877,8 +1045,7 @@ export default function Gallery({
           const n = pickedTiles.length;
           const tiles = n > 0 ? pickedTiles : tilesFor(visible);
           const out = tiles.filter((t) => !t.final);
-          const whose = filter.kind === 'mine' ? 'my selects'
-            : filter.kind === 'reviewer' ? `${reviewers.find((x) => x.id === filter.id)?.name ?? 'their'}'s selects` : 'all selects';
+          const whose = downloadPhrase;
           return (
             <div className="final-all-row">
               {out.length > 0 ? (
@@ -2062,9 +1229,8 @@ export default function Gallery({
           );
         })()}
         {mode === 'browse' && !casting && !curated && data.albums.map((album, i) => {
-          const photos = byAlbum.get(i) ?? [];
-          if (photos.length === 0 && (filter.kind !== 'all' || (casting && query.trim()))) return null;
-          const list = tilesFor(photos);
+          const list = byAlbum.get(i) ?? [];
+          if (list.length === 0 && filter.kind !== 'all') return null;
           const mineHere = list.filter((x) => x.mine).length;
           return (
             <section key={album.id} ref={(el) => { sectionRefs.current[i] = el; }}>
@@ -2098,7 +1264,7 @@ export default function Gallery({
                   const i = img ? indexOf.get(img.id) : undefined;
                   if (i !== undefined) openViewer(i);
                 }}
-                onToggle={viewOnly ? undefined : casting ? toggleTile : toggle}
+                onToggle={viewOnly ? undefined : toggle}
                 pickersOf={pickersOf}
                 onFinal={finalsOn ? toggleFinalTile : undefined}
                 onDragTile={finalsOn ? onDragTile : undefined}
@@ -2107,7 +1273,6 @@ export default function Gallery({
                 onPick={finalsOn ? onPick : undefined}
                 onDownload={canDownload ? downloadFrame : undefined}
                 showNames={admin && filter.kind === 'dup'}
-                caption={casting ? (img) => ({ title: talentName(img) }) : undefined}
                 onDelete={admin && filter.kind === 'dup' ? (img) => {
                   if (window.confirm(`Delete ${img.filename}, with its selects and notes? This cannot be undone.`)) void attempt('delete the photo', () => deleteImage(img.id));
                 } : undefined}
@@ -2134,22 +1299,20 @@ export default function Gallery({
           }}
         >
           <div className="final-drop-box">
-            <svg viewBox="0 0 16 16" width="28" height="28" aria-hidden="true">
-              <path d="M3 8.5 6.5 12 13 4.5" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
+            <Tick size={28} weight={1.8} />
             <strong>{dropOver ? 'Release' : 'Drop here'}</strong>
             <span>to add {dragCount === 1 ? (casting ? 'them' : 'this photo') : `${dragCount} ${casting ? 'tiles' : 'photos'}`} to Final selects</span>
           </div>
         </div>
       )}
 
-      {(finalToast || (pickedTiles.length > 0 && mode === 'browse')) && (
+      {(toast || (pickedTiles.length > 0 && mode === 'browse')) && (
         <div className={`float-stack${dl ? ' above-dl' : ''}`}>
-          {finalToast && (
-            <div className="final-toast" role="status" key={finalToast.key}>
-              <span>{finalToast.text}</span>
-              {finalToast.undo && (
-                <button className="text-btn" onClick={() => { const u = finalToast.undo; setFinalToast(null); u?.(); }}>Undo</button>
+          {toast && (
+            <div className="final-toast" role="status" key={toast.key}>
+              <span>{toast.text}</span>
+              {toast.undo && (
+                <button className="text-btn" onClick={() => { const u = toast.undo; setToast(null); u?.(); }}>Undo</button>
               )}
             </div>
           )}
@@ -2250,218 +1413,20 @@ export default function Gallery({
           onClose={() => setEditing(null)}
         />
       )}
-      {admin && shareOpen && (
-        <Sheet title="Share & export"
-          sub={mode === 'browse' ? <>For what you're viewing now: <strong>{viewLabel}</strong></> : null}
-          onClose={() => setShareOpen(false)}>
-          <div className="sheet-body">
-            {data.project.slug && (
-              <>
-                <h3>Reviewer link · opens on {shareTarget?.label}</h3>
-                <p className="meta">They can look, heart, leave notes and build Final selects.</p>
-                <CopyLink url={shareTarget?.url ?? `${location.origin}/p/${data.project.slug}`} />
-                {shareTarget?.hiddenPerson && (
-                  <p className="meta" style={{ margin: '8px 0 0' }}>
-                    This person is hidden from reviewers, so the link opens on all photos.
-                  </p>
-                )}
-              </>
-            )}
-            {viewKey && (
-              <>
-                <h3>View-only link · {shareTarget?.label}</h3>
-                <p className="meta">{viewKey === 'final'
-                  ? 'For a client: only the photos in Final selects, as they are whenever it\'s opened. They can\'t see who selected what, or anything else in the project.'
-                  : 'Opens on these, but the whole project and everyone\'s selects can be browsed too. Nothing can be changed.'}</p>
-                {viewTokens[viewKey] ? (
-                  <>
-                    <CopyLink url={`${location.origin}/v/${viewTokens[viewKey]}`} />
-                    <p className="meta" style={{ margin: '8px 0 0' }}>
-                      <button className="text-btn" onClick={() => {
-                        if (window.confirm('Replace this view-only link? The current one stops working for everyone who has it.')) void getViewLink(viewKey, true);
-                      }}>Replace link</button>
-                    </p>
-                  </>
-                ) : (
-                  <button className="ghost"
-                    onClick={() => void getViewLink(viewKey)}>
-                    Get view-only link
-                  </button>
-                )}
-              </>
-            )}
-        {images.length > 0 && casting && (
-          <>
-            <h3>Shortlist · {exportLabel} ({num(exportCount)})</h3>
-            <div className="export-row">
-              <a href={exportHref('csv')} download onClick={exportClick('csv')} aria-disabled={exportCount === 0}>
-                Download shortlist
-              </a>
-            </div>
-            <p className="meta export-more">
-              <a href={exportHref('txt')} download onClick={exportClick('txt')} aria-disabled={exportCount === 0}>Names only</a>
-            </p>
-            <p className="meta export-note">Opens in Numbers or Excel: name, agency, portfolio, status and who selected them.</p>
-          </>
-        )}
-        {images.length > 0 && !casting && (
-          <>
-            <h3>Capture One · {exportLabel} ({num(exportCount)})</h3>
-            <div className="export-row">
-              <a href={exportHref('csv')} download aria-disabled={exportCount === 0}>
-                Send to Capture One
-              </a>
-            </div>
-            <p className="meta export-more">
-              <a href={exportHref('txt')} download aria-disabled={exportCount === 0}>Filenames only</a>
-              {' · '}
-              <button className="text-btn" aria-expanded={c1Help} onClick={() => setC1Help((v) => !v)}>
-                {c1Help ? 'Hide script setup' : 'Get the script'}
-              </button>
-            </p>
-            {!c1Help && <p className="meta export-note">Downloads a file. Open it in Capture One with Scripts → Import Review Selects.</p>}
-            {c1Help && (
-              <div className="meta c1-help">
-                <p>Once per computer:</p>
-                <ol>
-                  <li>
-                    <a href="/capture-one/import-review-selects.scpt" download="Import Review Selects.scpt">
-                      Download the script
-                    </a>
-                  </li>
-                  <li>In Capture One, choose Scripts → Open Scripts Folder and drag it in</li>
-                  <li>Choose Scripts → Update Scripts Menu</li>
-                </ol>
-                <p>Then each time: Send to Capture One here, and in Capture One choose
-                  Scripts → Import Review Selects and pick the file you just downloaded.</p>
-              </div>
-            )}
-          </>
-        )}
-
-        {notesCount > 0 && (
-          <>
-            <h3>
-              Retouch sheet · {sheetFrames.length} {sheetFrames.length === 1 ? 'photo' : 'photos'}
-            </h3>
-            <div className="export-row">
-              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                onClick={() => { setShareOpen(false); void startSheet('pdf'); }}>PDF</button>
-              <button className="export-btn" disabled={sheetFrames.length === 0 || (!!dl && !dl.error && dl.done < dl.total)}
-                onClick={() => { setShareOpen(false); void startSheet('zip'); }}>Marked JPEGs</button>
-            </div>
-            <p className="meta export-note">PDF: a page per photo, its notes beside it. Marked JPEGs: marks drawn on, notes in a text file.</p>
-            <label className="radio setting">
-              <input type="checkbox" checked={sheetResolved} onChange={(e) => setSheetResolved(e.target.checked)} />
-              <span>Include resolved notes</span>
-            </label>
-          </>
-        )}
-
-            {downloadButton && (
-              <>
-                <h3>Photos</h3>
-                {downloadButton}
-              </>
-            )}
-            <button className="ghost settings-toggle" aria-expanded={settingsOpen}
-              onClick={() => setSettingsOpen((v) => !v)}>
-              {settingsOpen ? 'Hide project settings' : 'Project settings'}
-            </button>
-            {settingsOpen && <div className="settings-panel">
-            {data.project.slug && (
-              <LinkAccess<{ slug: string; hasPassword: boolean }>
-                path={`/api/admin/projects/${data.project.id}/share`}
-                hasPassword={!!data.project.hasPassword}
-                note={data.project.hasPassword ? 'The reviewer link asks for a password.' : 'The reviewer link has no password: anyone with it can view.'}
-                onSaved={(s) => setData((d) => d && { ...d, project: { ...d.project, ...s } })}
-              />
-            )}
-            <label className="radio setting">
-              <input
-                type="checkbox"
-                checked={data.project.allowDownloads}
-                onChange={(e) => void saveSetting({ allowDownloads: e.target.checked }, { allowDownloads: !e.target.checked })}
-              />
-              <span>Reviewers can download</span>
-            </label>
-            <label className="radio setting">
-              <input
-                type="checkbox"
-                checked={casting}
-                onChange={async (e) => {
-                  if (await saveSetting({ kind: e.target.checked ? 'casting' : 'shoot' }, { kind: data.project.kind })) void loadGallery();
-                }}
-              />
-              <span>Casting project<small>Names under photos, portfolio links, a brief and a shortlist to download</small></span>
-            </label>
-
-            <button
-              className="ghost"
-              style={{ width: '100%', marginBottom: 10 }}
-              onClick={async () => {
-                const archived = !data.project.archived;
-                const ok = window.confirm(archived
-                  ? `Archive "${data.project.name}"?\n\nIt moves off your project list into Archive. Its links keep working, and nothing in it changes. You can restore it any time.`
-                  : `Restore "${data.project.name}" to your project list?`);
-                if (!ok) return;
-                if (!(await attempt(archived ? 'archive it' : 'restore it', () => api(`/api/admin/projects/${data.project.id}/settings`, {
-                  method: 'POST', body: JSON.stringify({ archived }),
-                })))) return;
-                if (archived) onBack?.();
-                else setData((d) => d && { ...d, project: { ...d.project, archived } });
-              }}
-            >
-              {data.project.archived ? 'Move back to Projects' : 'Archive project'}
-            </button>
-            {!data.project.archived && <p className="meta setting-note">Takes it off your project list. Its links keep working.</p>}
-
-            <button
-              className="ghost danger"
-              style={{ marginBottom: 10 }}
-              onClick={async () => {
-                const others = reviewers.filter((r) => !r.isMe).length;
-                const emptied = [...new Set(Object.values(data.followed ?? {}).flat())];
-                const picks = Object.values(selectedBy).reduce((n, ids) => n + ids.length, 0);
-                // Two steps: say exactly what goes, then make them type it.
-                const first = window.confirm(
-                  `Reset "${data.project.name}"?\n\n` +
-                  `• ${picks} ${picks === 1 ? 'select' : 'selects'} will be cleared, including yours\n` +
-                  `• Final selects (${images.filter((i) => i.final).length}) will be emptied\n` +
-                  `• ${others} ${others === 1 ? 'reviewer' : 'reviewers'} will be removed (you stay), with their notes\n\n` +
-                  `Photos, albums, your notes, client links and settings are kept. This cannot be undone.` +
-                  (emptied.length ? `\n\nClient pages that follow someone's selects will be left empty: ${emptied.join(', ')}.` : ''),
-                );
-                if (!first) return;
-                const typed = window.prompt('To confirm, type RESET');
-                if (typed?.trim().toUpperCase() !== 'RESET') return;
-                if (!(await attempt('reset it', () => api(`/api/admin/projects/${data.project.id}/reset`, {
-                  method: 'POST', body: JSON.stringify({ confirm: 'RESET' }),
-                })))) return;
-                setFilter({ kind: 'all' });
-                void loadGallery();
-              }}
-            >
-              Reset selects &amp; reviewers
-            </button>
-
-            <button
-              className="ghost danger"
-              onClick={async () => {
-                const ok = window.confirm(
-                  `Delete "${data.project.name}"?\n\n${data.albums.length} ${data.albums.length === 1 ? 'album' : 'albums'} and ${num(images.length)} ${images.length === 1 ? 'photo' : 'photos'} will be permanently removed, along with every select, note and reviewer, and its links stop working. This cannot be undone.` +
-                  (data.project.archived ? '' : '\n\nTo keep it out of the way instead, choose Archive project.'),
-                );
-                if (!ok) return;
-                if (window.prompt(`To delete "${data.project.name}", type DELETE`)?.trim().toUpperCase() !== 'DELETE') return;
-                if (await attempt('delete it', () => api(`/api/admin/projects/${data.project.id}`, { method: 'DELETE' }))) onBack?.();
-              }}
-            >
-              Delete project
-            </button>
-            </div>}
-          </div>
-        </Sheet>
+      {admin && (
+        <ShareSheet
+          {...{
+            data, setData, images, casting, mode, filter, setFilter, viewLabel, reviewers, nameOf, selectedBy,
+            narrowed, exportPool, countUnits, sheetResolved, setSheetResolved, busy, downloadButton, loadGallery, onBack,
+          }}
+          open={shareOpen}
+          onClose={() => setShareOpen(false)}
+          pickedBy={(img, who) => (who === 'all' ? pickerCount(img) > 0 : !!unitPicks.pickers.get(unitOf(img))?.has(who))}
+          isFinal={(img) => unitFinals.has(unitOf(img))}
+          hasNotes={notesCount > 0}
+          sheetCount={sheetFrames.length}
+          startSheet={(format) => void startSheet(format)}
+        />
       )}
       {nameAsk && (
         <NameGate

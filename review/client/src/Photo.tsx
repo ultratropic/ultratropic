@@ -16,7 +16,7 @@ export function usePhoto(src: string) {
     const t = tries === 0 ? window.setTimeout(retry, 1500) : undefined;
     window.addEventListener('online', retry);
     return () => { clearTimeout(t); window.removeEventListener('online', retry); };
-  }, [src, failed, tries]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [src, failed, tries]);
 
   return { failed, retry, key: `${src}:${tries}`, onError: () => setState({ src, tries, failed: true }) };
 }

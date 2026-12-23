@@ -25,7 +25,7 @@ export default function SignIn() {
   }
 
   return (
-    <div className="wrap" style={{ maxWidth: 340 }}>
+    <div className="wrap sign-in">
       <Logo width={150} style={{ marginBottom: 14 }} />
       <p className="sub">Sign in</p>
       {token && <button disabled={busy} onClick={go} autoFocus>{busy ? 'Signing in…' : 'Sign in'}</button>}

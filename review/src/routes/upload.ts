@@ -1,6 +1,8 @@
 import { Hono } from 'hono';
-import { ulid, storageKey, baseName } from '../lib/ids';
+import { ulid, storageKey } from '../lib/ids';
+import { dropFiles } from '../lib/files';
 import { owner } from '../lib/owner';
+import { stripExt } from '../../shared/names';
 import type { Env, Vars } from '../types';
 
 const upload = new Hono<{ Bindings: Env; Variables: Vars }>();
@@ -97,8 +99,14 @@ upload.post('/projects/:pid/images', async (c) => {
     ]);
     for (const r of [...own!.results, ...here!.results]) known.add(r.key);
   }
-  const foreign = images.findIndex((i) => !known.has(i.thumbKey) || !known.has(i.previewKey));
-  if (foreign >= 0) return c.json({ error: `image ${foreign + 1}: unknown upload` }, 400);
+  const isKnown = (i: ImageInput) => known.has(i.thumbKey) && known.has(i.previewKey);
+  const fresh = images.filter(isKnown);
+  const unknown = images.filter((i) => !isKnown(i));
+  // Except one left out before (its name is taken), whose files are gone since: a
+  // batch sent again after a lost answer. It's left out again, never written.
+  const taken = await namesTaken(c.env, unknown);
+  const foreign = unknown.find((i) => !taken.has(`${i.albumId}/${i.filename}`));
+  if (foreign) return c.json({ error: `image ${images.indexOf(foreign) + 1}: unknown upload` }, 400);
 
   const now = Date.now();
   const stmt = c.env.DB.prepare(
@@ -108,13 +116,13 @@ upload.post('/projects/:pid/images', async (c) => {
      VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)`,
   );
 
-  const batch = images.map((img) =>
+  const batch = fresh.map((img) =>
     stmt.bind(
       ulid(),
       projectId,
       img.albumId,
       img.filename,
-      baseName(img.filename),
+      stripExt(img.filename),
       img.thumbKey,
       img.previewKey,
       img.width,
@@ -124,10 +132,13 @@ upload.post('/projects/:pid/images', async (c) => {
       now,
     ),
   );
-  const written = await c.env.DB.batch(batch);
+  const written = batch.length ? await c.env.DB.batch(batch) : [];
   const inserted = written.reduce((n, r) => n + (r.meta.changes ?? 0), 0);
-  const left = images.filter((_, i) => !written[i]!.meta.changes);
-  const { same, conflicts } = await sortLeftOut(c.env, left);
+  const left = fresh.filter((_, i) => !written[i]!.meta.changes);
+  const { same, conflicts } = await sortLeftOut(c.env, [...left, ...unknown]);
+  // Nothing will ever show the copies just sent for those. Tidying up mustn't fail the upload.
+  await dropFiles(c.env, left.flatMap((i) => [i.thumbKey, i.previewKey]))
+    .catch((err) => console.error('[review] left-over upload files', err));
 
   // Re-derive display order for each touched album: capture time first, filename as
   // the tiebreak. Filename order is reliable for shoot exports, which are sequential.
@@ -160,66 +171,26 @@ async function sortLeftOut(env: Env, left: ImageInput[]) {
   type Ref = { albumId: string; filename: string };
   const same: Ref[] = [];
   const conflicts: Ref[] = [];
-  if (left.length) {
-    const { results } = await env.DB.prepare(
-      `SELECT i.album_id, i.original_filename, i.thumb_key, i.checksum
-         FROM json_each(?1) j
-         JOIN images i ON i.album_id = json_extract(j.value, '$.a') AND i.original_filename = json_extract(j.value, '$.f')`,
-    )
-      .bind(JSON.stringify(left.map((i) => ({ a: i.albumId, f: i.filename }))))
-      .all<{ album_id: string; original_filename: string; thumb_key: string; checksum: string | null }>();
-    const there = new Map(results.map((r) => [`${r.album_id}/${r.original_filename}`, r]));
-    for (const i of left) {
-      const r = there.get(`${i.albumId}/${i.filename}`);
-      if (r?.thumb_key === i.thumbKey) continue;
-      (r?.checksum && r.checksum === i.checksum ? same : conflicts).push({ albumId: i.albumId, filename: i.filename });
-    }
+  const there = await namesTaken(env, left);
+  for (const i of left) {
+    const r = there.get(`${i.albumId}/${i.filename}`);
+    if (r?.thumb_key === i.thumbKey) continue;
+    (r?.checksum && r.checksum === i.checksum ? same : conflicts).push({ albumId: i.albumId, filename: i.filename });
   }
   return { same, conflicts };
 }
 
-/**
- * Image manifest for an album — the single fetch the gallery makes on open.
- *
- * Rows are positional rather than objects: repeating seven key names per row costs
- * more than the data at 5,000 images. `base_name` is omitted because only export
- * needs it. This keeps a 5,000-image album near 150KB gzipped instead of ~400KB.
- */
-upload.get('/albums/:aid/manifest', async (c) => {
-  const albumId = c.req.param('aid');
-  const album = await c.env.DB.prepare(
-    `SELECT a.id, a.name, a.project_id FROM albums a WHERE a.id = ?`,
+/** The photos already in those albums under those names, by `album/filename`. */
+async function namesTaken(env: Env, images: ImageInput[]) {
+  if (!images.length) return new Map<string, { thumb_key: string; checksum: string | null }>();
+  const { results } = await env.DB.prepare(
+    `SELECT i.album_id, i.original_filename, i.thumb_key, i.checksum
+       FROM json_each(?1) j
+       JOIN images i ON i.album_id = json_extract(j.value, '$.a') AND i.original_filename = json_extract(j.value, '$.f')`,
   )
-    .bind(albumId)
-    .first<{ id: string; name: string; project_id: string }>();
-  if (!album) return c.json({ error: 'album not found' }, 404);
-
-  const { results } = await c.env.DB.prepare(
-    `SELECT id, original_filename, thumb_key, preview_key, width, height
-       FROM images WHERE album_id = ? ORDER BY seq`,
-  )
-    .bind(albumId)
-    .all<{
-      id: string;
-      original_filename: string;
-      thumb_key: string;
-      preview_key: string;
-      width: number;
-      height: number;
-    }>();
-
-  return c.json({
-    album: { id: album.id, name: album.name },
-    fields: ['id', 'filename', 'thumb', 'preview', 'w', 'h'],
-    rows: results.map((r) => [
-      r.id,
-      r.original_filename,
-      r.thumb_key,
-      r.preview_key,
-      r.width,
-      r.height,
-    ]),
-  });
-});
+    .bind(JSON.stringify(images.map((i) => ({ a: i.albumId, f: i.filename }))))
+    .all<{ album_id: string; original_filename: string; thumb_key: string; checksum: string | null }>();
+  return new Map(results.map((r) => [`${r.album_id}/${r.original_filename}`, r]));
+}
 
 export default upload;
