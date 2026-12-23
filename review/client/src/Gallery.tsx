@@ -292,7 +292,6 @@ export default function Gallery({
   const [loadError, setLoadError] = useState('');
   const viewOpened = useRef(false);
 
-  /** The owner removed this reviewer: start over at the join screen. */
   /**
    * Signed out under our feet: a reviewer who was removed, or an owner whose
    * session expired. Reloading shows the join or sign-in screen instead of
@@ -307,12 +306,20 @@ export default function Gallery({
     return false;
   }, []);
 
+  const loadSeq = useRef(0);
   const loadGallery = useCallback(async () => {
+    const seq = ++loadSeq.current;
+    const epoch = changesEpoch.current;
     let d: GalleryData;
     try {
       d = await api<GalleryData>(`${base}/gallery`);
+      if (seq !== loadSeq.current) return; // a newer load is on its way
     } catch (err) {
-      if (onRemoved(err)) return;
+      if (seq !== loadSeq.current || onRemoved(err)) return;
+      if (imagesRef.current.length > 0) {
+        toastRef.current("Couldn't refresh the photos. Check your connection and reload the page.");
+        return;
+      }
       setLoadError(err instanceof ApiError && err.status === 404
         ? viewOnly ? 'This link is no longer active.' : 'This project no longer exists.'
         : 'Could not load the gallery. Check your connection and try again.');
@@ -329,6 +336,15 @@ export default function Gallery({
       }
     }
     const finals = new Map((d.finals ?? []).map((f) => [f.id, f]));
+    // Something was picked while this was on its way, so it may be from before that:
+    // for photos already here keep what's on screen, and let the next refresh settle it.
+    const stale = changesPending.current > 0 || epoch !== changesEpoch.current;
+    const here = new Map(stale ? imagesRef.current.map((img) => [img.id, img]) : []);
+    const keep = (id: string): Partial<GalleryImg> => {
+      const x = here.get(id);
+      return x ? { selects: x.selects, mine: x.mine, final: x.final, finalBy: x.finalBy, finalMine: x.finalMine } : {};
+    };
+    if (stale) liveStamp.current = '';
     setImages(
       d.rows.map((r) => ({
         id: r[0] as string,
@@ -348,9 +364,10 @@ export default function Gallery({
         notesOpen: (r[14] as number) ?? 0,
         group: (r[15] as TalentGroup | null) ?? null,
         ...finalState(finals.get(r[0] as string)),
+        ...keep(r[0] as string),
       })),
     );
-    setSelectedBy(d.selectionsByReviewer ?? {});
+    if (!stale) setSelectedBy(d.selectionsByReviewer ?? {});
     // An empty project has nothing to browse — go straight to adding photos.
     // Only the owner is sent to the uploader when there's nothing to show.
     // After an upload with failures, stay put: leaving would throw away the list of
@@ -735,7 +752,10 @@ export default function Gallery({
         setSelectedBy(res.selectionsByReviewer);
         setData((d) => d && { ...d, reviewers: res.reviewers });
         liveStamp.current = res.stamp;
-      } catch { /* try again next time */ }
+      } catch (err) {
+        // Access was cut off, or the link replaced: reloading shows what to do now. Anything else: next time.
+        if (!stopped && err instanceof ApiError && (err.status === 401 || err.status === 404)) location.reload();
+      }
     };
     const t = window.setInterval(() => void poll(), 30_000);
     const onVis = () => void poll();
@@ -1489,6 +1509,16 @@ export default function Gallery({
   const peopleShown = (peopleOpen ?? ((admin && listedPeople.length <= 6)
     || (filter.kind === 'reviewer' && listedPeople.some((r) => r.id === filter.id))));
 
+  /** Shows a project setting at once and saves it; if that fails, says so and puts it back. */
+  const saveSetting = async (to: Partial<GalleryData['project']>, before: Partial<GalleryData['project']>) => {
+    const show = (x: Partial<GalleryData['project']>) => setData((d) => d && { ...d, project: { ...d.project, ...x } });
+    show(to);
+    const ok = await attempt('save that setting', () => api(`/api/admin/projects/${data.project.id}/settings`, {
+      method: 'POST', body: JSON.stringify(to),
+    }));
+    if (!ok) show(before);
+    return ok;
+  };
   /** The view-only link for these selects: the one there is, or a new one in its place. */
   const getViewLink = (key: string, rotate = false) => attempt('make the link', async () => {
     const r = await api<{ token: string }>(`/api/admin/projects/${data.project.id}/view-link`, {
@@ -1845,7 +1875,13 @@ export default function Gallery({
             <span className="mono">X 1.jpg</span>), or the same file uploaded twice. Delete the copy you don't want.
           </p>
         )}
-        {mode === 'browse' && filter.kind !== 'all' && visible.length === 0 && (
+        {mode === 'browse' && visible.length === 0 && images.length > 0 && casting && query.trim() !== '' && (
+          <p className="sub" style={{ padding: '24px 0' }}>
+            No one named “{query.trim()}”{filter.kind === 'all' && agency === null && who === 'all' ? '' : ' in this view'}.{' '}
+            <button className="text-btn" onClick={() => setQuery('')}>Clear search</button>
+          </p>
+        )}
+        {mode === 'browse' && filter.kind !== 'all' && visible.length === 0 && !(casting && query.trim()) && (
           <p className="sub" style={{ padding: '24px 0' }}>
             {filter.kind === 'dup' ? 'No duplicates.'
               : filter.kind === 'final' ? (
@@ -2372,17 +2408,7 @@ export default function Gallery({
               <input
                 type="checkbox"
                 checked={data.project.allowDownloads}
-                onChange={async (e) => {
-                  const allowDownloads = e.target.checked;
-                  setData((d) => d && { ...d, project: { ...d.project, allowDownloads } });
-                  try {
-                    await api(`/api/admin/projects/${data.project.id}/settings`, {
-                      method: 'POST', body: JSON.stringify({ allowDownloads }),
-                    });
-                  } catch {
-                    setData((d) => d && { ...d, project: { ...d.project, allowDownloads: !allowDownloads } });
-                  }
-                }}
+                onChange={(e) => void saveSetting({ allowDownloads: e.target.checked }, { allowDownloads: !e.target.checked })}
               />
               <span>Reviewers can download</span>
             </label>
@@ -2391,17 +2417,7 @@ export default function Gallery({
                 type="checkbox"
                 checked={casting}
                 onChange={async (e) => {
-                  const kind = e.target.checked ? 'casting' : 'shoot';
-                  const before = data.project.kind;
-                  setData((d) => d && { ...d, project: { ...d.project, kind } });
-                  try {
-                    await api(`/api/admin/projects/${data.project.id}/settings`, {
-                      method: 'POST', body: JSON.stringify({ kind }),
-                    });
-                    void loadGallery();
-                  } catch {
-                    setData((d) => d && { ...d, project: { ...d.project, kind: before } });
-                  }
+                  if (await saveSetting({ kind: e.target.checked ? 'casting' : 'shoot' }, { kind: data.project.kind })) void loadGallery();
                 }}
               />
               <span>Casting project</span>

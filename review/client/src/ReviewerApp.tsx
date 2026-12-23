@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, ApiError } from './api';
+import { api, ApiError, passwordError } from './api';
 import Gallery from './Gallery';
 import Logo from './Logo';
 
@@ -61,7 +61,7 @@ export default function ReviewerApp({ base }: { base: string }) {
       </div>
     );
   }
-  if (!info) return null;
+  if (!info) return <div className="wrap"><p className="sub loading">Loading…</p></div>;
 
   const title = info.album ? `${info.name} — ${info.album}` : info.name;
 
@@ -82,9 +82,7 @@ function Unlock({ base, title, onDone }: { base: string; title: string; onDone: 
       await api(`${base}/unlock`, { method: 'POST', body: JSON.stringify({ password }) });
       onDone();
     } catch (error) {
-      setErr(error instanceof ApiError && error.status === 429
-        ? 'Too many attempts. Wait a minute and try again.'
-        : 'Incorrect password.');
+      setErr(passwordError(error));
       setBusy(false);
     }
   }

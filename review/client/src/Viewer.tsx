@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Img } from './Grid';
+import Photo from './Photo';
 import NotesPanel, { pinNumbers, COLORS, type Note, type NoteInput, type NotesApi, type Shape, type Tool } from './NotesPanel';
 import { anchorOf, geometry, HALO, HALO_COLOR, STROKE } from './marks';
 import { ApiError } from './api';
@@ -834,8 +835,8 @@ export default function Viewer({
                 transition: settling ? 'transform 0.18s ease-out' : 'none',
               }}
             >
-              <img
-                ref={imgRef}
+              <Photo
+                imgRef={imgRef}
                 key={img.id}
                 src={`/i/${img.preview}`}
                 alt={img.filename}
@@ -935,12 +936,11 @@ export default function Viewer({
             }}
             onResolve={async (id, resolved) => {
               const imageId = img.id;
-              apply(imageId, await notesApi.resolve(id, resolved));
+              await attempt(resolved ? 'resolve the note' : 'reopen the note', async () => apply(imageId, await notesApi.resolve(id, resolved)));
             }}
             onDelete={async (id) => {
               const imageId = img.id;
-              apply(imageId, await notesApi.remove(id));
-              if (activeNote === id) setActiveNote(null);
+              if (await attempt('delete it', async () => apply(imageId, await notesApi.remove(id))) && activeNote === id) setActiveNote(null);
             }}
             canDelete={(n) => n.mine || canModerate}
             onClose={() => toggleNotes(false)}

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import Photo from './Photo';
 
 export interface Img {
   id: string;
@@ -333,7 +334,8 @@ export default function Grid({
                   background: 'var(--line)', cursor: 'pointer', overflow: 'hidden', display: 'block',
                 }}
               >
-                <img
+                <Photo
+                  inButton
                   src={`/i/${img.thumb}`}
                   alt={img.filename}
                   loading="lazy"

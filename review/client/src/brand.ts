@@ -7,7 +7,8 @@ export const brand: { mode: 'internal' | 'public'; product: string } = { mode: '
 
 export async function loadBrand(): Promise<void> {
   try {
-    const r = await fetch('/api/config');
+    // Nothing shows until this answers, so it doesn't get long.
+    const r = await fetch('/api/config', { signal: AbortSignal.timeout(4000) });
     if (r.ok) Object.assign(brand, await r.json());
   } catch { /* offline or older server: stay internal */ }
   if (brand.mode === 'public') document.title = brand.product;

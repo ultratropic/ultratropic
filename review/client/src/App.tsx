@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, type Project } from './api';
+import { api, ApiError, passwordError, type Project } from './api';
 import Gallery from './Gallery';
 import Logo from './Logo';
+import { Cover } from './Photo';
 import { brand } from './brand';
 import { copyLink, num } from './ui';
 import Sheet from './Sheet';
@@ -74,9 +75,7 @@ function PasswordLogin({ onDone, onEmail }: { onDone: () => void; onEmail: () =>
       await api('/api/admin/login', { method: 'POST', body: JSON.stringify({ password }) });
       onDone();
     } catch (error) {
-      setErr(error instanceof ApiError && error.status === 429
-        ? 'Too many attempts. Wait a minute and try again.'
-        : 'Incorrect password.');
+      setErr(passwordError(error));
       setBusy(false);
     }
   }
@@ -168,7 +167,10 @@ const archiveFromUrl = () => new URLSearchParams(location.search).has('archive')
 export default function App() {
   const [authed, setAuthed] = useState<boolean | null>(null);
   const [offline, setOffline] = useState(false);
-  const [projects, setProjects] = useState<Project[]>([]);
+  /** Null until the list has loaded: not the same as having no projects. */
+  const [loaded, setLoaded] = useState<Project[] | null>(null);
+  const projects = loaded ?? [];
+  const setProjects = (change: (list: Project[]) => Project[]) => setLoaded((list) => list && change(list));
   const [viewing, setViewingState] = useState<string | null>(projectFromPath);
   const [archive, setArchiveState] = useState(archiveFromUrl);
   const archiveRef = useRef(archive);
@@ -212,7 +214,7 @@ export default function App() {
 
   const load = useCallback(async () => {
     const { projects } = await api<{ projects: Project[] }>('/api/admin/projects');
-    setProjects(projects);
+    setLoaded(projects);
   }, []);
 
   useEffect(() => {
@@ -223,7 +225,7 @@ export default function App() {
   async function start() {
     setOffline(false);
     try {
-      await api('/api/admin/me');
+      if (!authed) await api('/api/admin/me');
       setAuthed(true);
       await load();
     } catch (err) {
@@ -232,7 +234,7 @@ export default function App() {
     }
   }
 
-  if (offline && (authed === null || !viewing)) {
+  if (offline && (!authed || (!viewing && !loaded))) {
     return (
       <div className="wrap" style={{ maxWidth: 380 }}>
         <Logo width={150} style={{ marginBottom: 44 }} />
@@ -242,8 +244,8 @@ export default function App() {
       </div>
     );
   }
-  if (authed === null) return null;
-  if (!authed) return <Login onDone={() => { setAuthed(true); void load(); }} />;
+  if (authed === null) return <div className="wrap"><p className="sub loading">Loading…</p></div>;
+  if (!authed) return <Login onDone={() => { setAuthed(true); void start(); }} />;
 
   // A project opens straight into its gallery; there is nothing useful in between.
   if (viewing) {
@@ -251,7 +253,7 @@ export default function App() {
       <Gallery
         base={`/api/admin/projects/${viewing}`}
         admin
-        onBack={() => { setViewing(null); void load(); }}
+        onBack={() => { setViewing(null); void start(); }}
       />
     );
   }
@@ -386,13 +388,21 @@ export default function App() {
         </div>
       </div>
 
+      {offline && loaded && (
+        <p className="notice" role="alert">
+          Couldn't refresh the list. Check your connection.{' '}
+          <button className="text-btn" onClick={() => void start()}>Try again</button>
+        </p>
+      )}
+      {!loaded && <p className="sub loading" style={{ marginTop: 24 }}>Loading…</p>}
+
       {layout === 'list' && shown.length > 0 && (
         <div className="rows">
           {shown.map((p) => (
             <div className="row row-item" key={p.id}>
               <a className="row-link" href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
                 <span className="row-thumb">
-                  {p.cover_thumb && <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />}
+                  {p.cover_thumb && <Cover thumb={p.cover_thumb} />}
                 </span>
                 <span className="row-name">{p.name}</span>
                 <span className="meta">{meta(p)}</span>
@@ -410,7 +420,7 @@ export default function App() {
               <a className="card" href={`/projects/${p.id}`} onClick={(e) => open(e, p.id)}>
                 <span className="card-cover">
                   {p.cover_thumb
-                    ? <img src={`/i/${p.cover_thumb}`} alt="" loading="lazy" />
+                    ? <Cover thumb={p.cover_thumb} />
                     : <span className="meta">No photos yet</span>}
                 </span>
                 <span className="card-name">{p.name}</span>
@@ -422,7 +432,7 @@ export default function App() {
         </div>
       )}
 
-      {shown.length === 0 && (
+      {loaded && shown.length === 0 && (
         <p className="sub" style={{ marginTop: 24 }}>
           {archive ? 'Nothing archived.' : archivedCount > 0 ? 'No active projects. Older ones are in Archive.' : 'Nothing yet.'}
         </p>

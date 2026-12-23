@@ -4,6 +4,7 @@ import App from './App';
 import ReviewerApp from './ReviewerApp';
 import Gallery from './Gallery';
 import SignIn from './SignIn';
+import ErrorBoundary from './ErrorBoundary';
 import { loadBrand } from './brand';
 import { uploadFiles } from './uploadPipeline';
 import './styles.css';
@@ -21,8 +22,10 @@ const view = window.location.pathname.match(/^\/v\/([A-Za-z0-9]+)/);
 void loadBrand().then(() =>
   createRoot(document.getElementById('root')!).render(
     <StrictMode>
-      {view ? <Gallery base={`/api/v/${view[1]!}`} admin={false} viewOnly />
-        : match ? <ReviewerApp base={`/api/${match[1]}/${match[2]}`} />
-        : location.pathname === '/signin' ? <SignIn /> : <App />}
+      <ErrorBoundary>
+        {view ? <Gallery base={`/api/v/${view[1]!}`} admin={false} viewOnly />
+          : match ? <ReviewerApp base={`/api/${match[1]}/${match[2]}`} />
+          : location.pathname === '/signin' ? <SignIn /> : <App />}
+      </ErrorBoundary>
     </StrictMode>,
   ));

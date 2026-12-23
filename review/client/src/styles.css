@@ -105,6 +105,15 @@ section { margin-bottom: 40px; }
 
 /* ---- heart ---- */
 .tile { position: relative; }
+/* In place of a photo that couldn't be loaded. */
+.photo-failed {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 8px; text-align: center; font-size: var(--t-s); color: var(--fg); background: var(--line);
+}
+.photo-failed .as-link { text-decoration: underline; text-underline-offset: 3px; }
+/* Only shows if there's really a wait. */
+.loading { animation: appear 0.2s 0.4s both; }
+@keyframes appear { from { opacity: 0; } }
 .heart {
   /* Select lives bottom-right on a tile, as it does in fullscreen. */
   position: absolute; right: 6px; bottom: 6px;

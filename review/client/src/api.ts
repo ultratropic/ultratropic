@@ -20,6 +20,13 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** Why a password didn't work: wrong, or it couldn't be checked, which is not the same thing. */
+export function passwordError(err: unknown): string {
+  if (err instanceof ApiError && err.status === 429) return 'Too many attempts. Wait a minute and try again.';
+  if (err instanceof ApiError && err.status === 401) return 'Incorrect password.';
+  return "Couldn't check the password. Check your connection and try again.";
+}
+
 export interface Project {
   id: string;
   slug: string;
